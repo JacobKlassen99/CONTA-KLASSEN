@@ -463,6 +463,7 @@ const ContaKlassenApp: React.FC = () => {
       {activeRoute === 'balance' && (
         <BalanceGeneralView
           selectedGestion={selectedGestion}
+          defaultTc={tc?.valor ?? null}
           onOpenLedgerAccount={handleOpenLedgerAccount}
         />
       )}
@@ -488,7 +489,14 @@ const ContaKlassenApp: React.FC = () => {
         />
       )}
 
-      {activeRoute === 'iglesia' && <IglesiaView selectedGestion={selectedGestion} />}
+      {activeRoute === 'iglesia' && (
+        <IglesiaView
+          selectedGestion={selectedGestion}
+          activeGestion={activeGestion}
+          accounts={accounts}
+          defaultTc={tc?.valor ?? null}
+        />
+      )}
 
       {activeRoute === 'conciliacion' && <ConciliacionView selectedGestion={activeGestion} />}
 

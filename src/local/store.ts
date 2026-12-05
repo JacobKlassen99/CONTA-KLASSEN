@@ -51,6 +51,7 @@ import {
   extractSyncRecordIndexes,
   extractTcFromConfig,
   normalizeAccounts,
+  normalizeChurchObligations,
   normalizeChurchRecords,
   normalizeConciliacionesList,
   normalizeGestiones,
@@ -99,7 +100,8 @@ export function isVaultUnlocked(): boolean {
   return activeDek !== null;
 }
 
-export const CURRENT_LOCAL_NORM_VERSION = 3;
+export const GLOBAL_IGLESIA_GESTION = '__GLOBAL__';
+export const CURRENT_LOCAL_NORM_VERSION = 4;
 
 export interface LocalVaultStatus {
   hasVault: boolean;
@@ -164,9 +166,12 @@ export async function ensureLocalNormalizationUpToDate(): Promise<boolean> {
       return false;
     }
 
-    const existingRows = await db.syncRecords.toArray();
-    const updatedRows: EncryptedSyncRecordRow[] = [];
+    const [existingRows, existingOblRows] = await Promise.all([
+      db.syncRecords.toArray(),
+      db.iglesia.where('tipo').equals('obligation').toArray(),
+    ]);
 
+    const updatedRows: EncryptedSyncRecordRow[] = [];
     for (const row of existingRows) {
       try {
         const rec = await decryptJson<SyncRawRecord>(dek, row.enc);
@@ -190,12 +195,49 @@ export async function ensureLocalNormalizationUpToDate(): Promise<boolean> {
       }
     }
 
+    // Deduplicate any previously cached per-gestión obligation duplicates into a single global collection
+    const sortedOblRows = [...existingOblRows].sort((a, b) => {
+      if (a.gestion === GLOBAL_IGLESIA_GESTION && b.gestion !== GLOBAL_IGLESIA_GESTION) return -1;
+      if (b.gestion === GLOBAL_IGLESIA_GESTION && a.gestion !== GLOBAL_IGLESIA_GESTION) return 1;
+      return b.gestion.localeCompare(a.gestion, undefined, { numeric: true });
+    });
+    const decryptedObls: ChurchObligationItem[] = [];
+    for (const row of sortedOblRows) {
+      try {
+        const obl = await decryptJson<ChurchObligationItem>(dek, row.enc);
+        if (obl && typeof obl === 'object') {
+          decryptedObls.push(obl);
+        }
+      } catch {
+        // Ignore corrupted cache row
+      }
+    }
+    const dedupedObls = normalizeChurchObligations(decryptedObls);
+    const globalOblRows: EncryptedIglesiaRow[] = await Promise.all(
+      dedupedObls.map(async (obl, i) => {
+        const key = obl.gestionId || obl.id || String(i);
+        return {
+          id: `obligation:${GLOBAL_IGLESIA_GESTION}:${key}`,
+          gestion: GLOBAL_IGLESIA_GESTION,
+          tipo: 'obligation',
+          enc: await encryptJson(dek, obl),
+        };
+      })
+    );
+    const oldOblKeys = existingOblRows.map((r) => r.id);
+
     const now = new Date().toISOString();
-    await db.transaction('rw', [db.syncRecords, db.reportesCache, db.vaultMeta], async () => {
+    await db.transaction('rw', [db.syncRecords, db.iglesia, db.reportesCache, db.vaultMeta], async () => {
       if (updatedRows.length > 0) {
         await db.syncRecords.bulkPut(updatedRows);
       }
-      // Clear cached server reports so stale mayor/mensuales dates never override Fecha_Contable
+      if (oldOblKeys.length > 0) {
+        await db.iglesia.bulkDelete(oldOblKeys);
+      }
+      if (globalOblRows.length > 0) {
+        await db.iglesia.bulkPut(globalOblRows);
+      }
+      // Clear cached server reports so stale cached dates/summaries never override fresh calculations
       await db.reportesCache.clear();
       const latestSync = await db.vaultMeta.get('sync');
       const mergedPending = Array.from(
@@ -680,6 +722,11 @@ export async function saveCachedReport(
   notifyChange();
 }
 
+export async function invalidateCachedReportsLocal(): Promise<void> {
+  await db.reportesCache.clear();
+  notifyChange();
+}
+
 export async function saveOfficialReportsBatch(params: {
   gestion: string;
   resultados?: IncomeStatementData | null;
@@ -745,7 +792,7 @@ export async function saveOfficialReportsBatch(params: {
       enc: await encryptJson(dek, params.mensuales),
     });
   }
-  if (params.iglesiaSummary) {
+  if (params.iglesiaSummary && params.gestion && params.gestion !== GLOBAL_IGLESIA_GESTION) {
     iglesiaRows.push({
       id: `summary:${params.gestion}`,
       gestion: params.gestion,
@@ -753,12 +800,14 @@ export async function saveOfficialReportsBatch(params: {
       enc: await encryptJson(dek, params.iglesiaSummary),
     });
   }
-  if (params.iglesiaObligations) {
-    for (let i = 0; i < params.iglesiaObligations.length; i++) {
-      const obl = params.iglesiaObligations[i];
+  if (params.iglesiaObligations !== undefined && params.iglesiaObligations !== null) {
+    const dedupedObls = normalizeChurchObligations(params.iglesiaObligations);
+    for (let i = 0; i < dedupedObls.length; i++) {
+      const obl = dedupedObls[i];
+      const oblKey = obl.gestionId || obl.id || String(i);
       iglesiaRows.push({
-        id: `obligation:${params.gestion}:${obl.id || i}`,
-        gestion: params.gestion,
+        id: `obligation:${GLOBAL_IGLESIA_GESTION}:${oblKey}`,
+        gestion: GLOBAL_IGLESIA_GESTION,
         tipo: 'obligation',
         enc: await encryptJson(dek, obl),
       });
@@ -770,10 +819,8 @@ export async function saveOfficialReportsBatch(params: {
       await db.reportesCache.bulkPut(reportRows);
     }
     if (params.iglesiaObligations !== undefined) {
-      const existingObl = await db.iglesia
-        .where('[gestion+tipo]')
-        .equals([params.gestion, 'obligation'])
-        .primaryKeys();
+      // Obligations are global: replace all cached obligation rows atomically to prevent cross-gestión duplication
+      const existingObl = await db.iglesia.where('tipo').equals('obligation').primaryKeys();
       if (existingObl.length > 0) {
         await db.iglesia.bulkDelete(existingObl);
       }
@@ -953,79 +1000,76 @@ export async function readAllIglesiaSummariesMapLocal(): Promise<Map<string, Chu
   return out;
 }
 
-export async function readIglesiaSummaryLocal(gestion: string): Promise<ChurchSummaryData | null> {
+function isHistoricalSummaryEntry(gestionKey: string, s: ChurchSummaryData): boolean {
+  if (s.esHistorica === true) return true;
+  if (s.esHistorica === false) return false;
+  if (typeof s.anio === 'number' && Number.isFinite(s.anio)) {
+    return s.anio <= 2025;
+  }
+  const m = gestionKey.match(/\b(20\d{2}|19\d{2})\b/);
+  return m ? Number(m[1]) <= 2025 : false;
+}
+
+export async function readIglesiaSummaryLocal(
+  gestion: string,
+  activeGestionOverride?: string
+): Promise<ChurchSummaryData | null> {
   if (!activeDek) return null;
   if (isAllGestiones(gestion)) {
+    const candidateActive =
+      (activeGestionOverride && !isAllGestiones(activeGestionOverride) ? activeGestionOverride : '') ||
+      (await readActiveGestionLocal());
+    if (candidateActive && !isAllGestiones(candidateActive)) {
+      const activeRow = await db.iglesia.get(`summary:${candidateActive}`);
+      if (activeRow) {
+        return decryptJson<ChurchSummaryData>(activeDek, activeRow.enc);
+      }
+      return null;
+    }
     const byGestion = await readAllIglesiaSummariesMapLocal();
     if (byGestion.size === 0) return null;
-    const keys: Array<
-      | 'baseCalculoBs'
-      | 'baseCalculoUsd'
-      | 'diezmoCalculadoBs'
-      | 'diezmoCalculadoUsd'
-      | 'aportadoBs'
-      | 'aportadoUsd'
-      | 'pendienteBs'
-      | 'pendienteUsd'
-      | 'transferidoPasivoBs'
-      | 'transferidoPasivoUsd'
-      | 'pagosAnterioresBs'
-      | 'pagosAnterioresUsd'
-    > = [
-      'baseCalculoBs',
-      'baseCalculoUsd',
-      'diezmoCalculadoBs',
-      'diezmoCalculadoUsd',
-      'aportadoBs',
-      'aportadoUsd',
-      'pendienteBs',
-      'pendienteUsd',
-      'transferidoPasivoBs',
-      'transferidoPasivoUsd',
-      'pagosAnterioresBs',
-      'pagosAnterioresUsd',
-    ];
-    const acc: Record<string, number | null> = {};
-    for (const k of keys) {
-      let hasAny = false;
-      let sum = 0;
-      for (const item of byGestion.values()) {
-        const v = item[k];
-        if (typeof v === 'number' && Number.isFinite(v)) {
-          hasAny = true;
-          sum += v;
-        }
-      }
-      acc[k] = hasAny ? Math.round(sum * 100) / 100 : null;
-    }
-    return acc as unknown as ChurchSummaryData;
+    const currentEntries = Array.from(byGestion.entries())
+      .filter(([gKey, s]) => !isHistoricalSummaryEntry(gKey, s))
+      .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }));
+    return currentEntries[0]?.[1] ?? null;
   }
   const row = await db.iglesia.get(`summary:${gestion}`);
   if (!row) return null;
   return decryptJson<ChurchSummaryData>(activeDek, row.enc);
 }
 
-export async function readIglesiaObligationsLocal(gestion: string): Promise<ChurchObligationItem[]> {
+export async function readIglesiaObligationsLocal(_gestion?: string): Promise<ChurchObligationItem[]> {
   if (!activeDek) return [];
-  if (isAllGestiones(gestion)) {
-    const rows = await db.iglesia.where('tipo').equals('obligation').toArray();
-    const items = await Promise.all(rows.map((r) => decryptJson<ChurchObligationItem>(activeDek!, r.enc)));
-    const deduped = new Map<string, ChurchObligationItem>();
-    items.forEach((obl, idx) => {
-      const gKey = obl.gestion || rows[idx]?.gestion || '';
-      const key = `${gKey}::${obl.id || obl.periodo || obl.concepto || idx}`;
-      if (!deduped.has(key)) {
-        deduped.set(key, { ...obl, gestion: obl.gestion || gKey || undefined });
-      }
-    });
-    return Array.from(deduped.values()).sort((a, b) => {
-      const gCmp = String(b.gestion || '').localeCompare(String(a.gestion || ''), undefined, { numeric: true });
-      if (gCmp !== 0) return gCmp;
-      return String(b.periodo || b.id).localeCompare(String(a.periodo || a.id), undefined, { numeric: true });
-    });
-  }
-  const rows = await db.iglesia.where('[gestion+tipo]').equals([gestion, 'obligation']).toArray();
-  return Promise.all(rows.map((r) => decryptJson<ChurchObligationItem>(activeDek!, r.enc)));
+  const allRows = await db.iglesia.where('tipo').equals('obligation').toArray();
+  if (allRows.length === 0) return [];
+
+  // Prefer global canonical rows first, then newest gestion fallback if legacy rows still exist
+  const sortedRows = [...allRows].sort((a, b) => {
+    if (a.gestion === GLOBAL_IGLESIA_GESTION && b.gestion !== GLOBAL_IGLESIA_GESTION) return -1;
+    if (b.gestion === GLOBAL_IGLESIA_GESTION && a.gestion !== GLOBAL_IGLESIA_GESTION) return 1;
+    return b.gestion.localeCompare(a.gestion, undefined, { numeric: true });
+  });
+
+  const rawItems = await Promise.all(
+    sortedRows.map((r) => decryptJson<ChurchObligationItem>(activeDek!, r.enc))
+  );
+  const deduped = normalizeChurchObligations(rawItems);
+
+  return deduped.sort((a, b) => {
+    const aKey = String(a.gestionId || a.id || '').toUpperCase();
+    const bKey = String(b.gestionId || b.id || '').toUpperCase();
+    const aHist = aKey === 'IGLESIA_HISTORICA' || a.anio === null ? 1 : 0;
+    const bHist = bKey === 'IGLESIA_HISTORICA' || b.anio === null ? 1 : 0;
+    if (aHist !== bHist) return aHist - bHist;
+    const aYr = a.anio ?? 0;
+    const bYr = b.anio ?? 0;
+    if (aYr !== bYr) return bYr - aYr;
+    return String(b.gestion || b.periodo || bKey).localeCompare(
+      String(a.gestion || a.periodo || aKey),
+      undefined,
+      { numeric: true }
+    );
+  });
 }
 
 export async function readIglesiaRecordsLocal(gestion?: string): Promise<ChurchRecordItem[]> {

@@ -50,6 +50,9 @@ export type BackendAction =
   | 'contabilidad.update'
   | 'contabilidad.delete'
   | 'contabilidad.duplicate'
+  | 'historico.preview'
+  | 'historico.update'
+  | 'historico.delete'
   | 'reportes.resultados'
   | 'reportes.balance'
   | 'reportes.mayor'
@@ -323,6 +326,28 @@ export const backendService = {
 
   contabilidadDuplicate: (payload: Record<string, unknown>) =>
     callBackend<Record<string, unknown>>('contabilidad.duplicate', payload),
+
+  historicoPreview: (payload: {
+    id: string;
+    version: string | number;
+    changes?: Record<string, unknown>;
+    eliminar?: boolean;
+  }) => callBackend<Record<string, unknown>>('historico.preview', payload),
+
+  historicoUpdate: (payload: {
+    id: string;
+    version: string | number;
+    requestId: string;
+    confirmarDescuadre: boolean;
+    changes: Record<string, unknown>;
+  }) => callBackend<Record<string, unknown>>('historico.update', payload),
+
+  historicoDelete: (payload: {
+    id: string;
+    version: string | number;
+    requestId: string;
+    confirmarDescuadre: boolean;
+  }) => callBackend<Record<string, unknown>>('historico.delete', payload),
 
   // Reportes
   reportesResultados: (filters: { gestion?: string; desde?: string; hasta?: string } = {}) =>

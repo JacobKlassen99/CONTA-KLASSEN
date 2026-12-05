@@ -8,6 +8,7 @@ import type {
   CurrencyCode,
   GestionItem,
   HierarchyNode,
+  HistoricalMovementRecord,
   IncomeStatementData,
   JournalRow,
   LedgerData,
@@ -28,7 +29,7 @@ import {
 } from './normalizers';
 import {
   getVaultStatus,
-  readAllIglesiaSummariesMapLocal,
+  readActiveGestionLocal,
   readCachedReportLocal,
   readConfigLocal,
   readIglesiaObligationsLocal,
@@ -55,7 +56,12 @@ function approxEqual(a: number | null | undefined, b: number | null | undefined)
 }
 
 function round2(n: number): number {
-  return Math.round(n * 100) / 100;
+  const r = Math.round(n * 100) / 100;
+  return Math.abs(r) < 0.0005 ? 0 : r;
+}
+
+function normalizeZero(n: number): number {
+  return Math.abs(n) < 0.005 ? 0 : n;
 }
 
 function pickStr(obj: Record<string, unknown>, ...keys: string[]): string {
@@ -328,23 +334,50 @@ function normalizeAccountRecord(rec: SyncRawRecord): NormalizedAccount {
   };
 }
 
-function resolveEffectiveTc(dataset: AccountingDataset, gestionId: string): number | null {
+function resolveEffectiveTc(
+  dataset: AccountingDataset,
+  gestionId: string,
+  tcVigenteOverride?: number | null
+): number | null {
+  const openTc =
+    tcVigenteOverride !== undefined && tcVigenteOverride !== null && tcVigenteOverride > 0
+      ? tcVigenteOverride
+      : dataset.latestTc;
   if (!gestionId || isAllGestiones(gestionId)) {
-    return dataset.latestTc;
+    return openTc;
   }
   const g = dataset.gestionesById.get(gestionId);
-  if (g) {
-    const explicitCloseTc = pickNum(g as Record<string, unknown>, 'tcCierre', 'TC_Cierre', 'tc_cierre');
-    if (g.cerrada && explicitCloseTc !== null && explicitCloseTc > 0) {
+  if (g && g.cerrada) {
+    const explicitCloseTc = pickNumCI(
+      g as Record<string, unknown>,
+      'tcCierre',
+      'TC_Cierre',
+      'tc_cierre',
+      'TC_Valoracion',
+      'tcValoracion',
+      'TC',
+      'tc'
+    );
+    if (explicitCloseTc !== null && explicitCloseTc > 0) {
       return explicitCloseTc;
     }
-    if (g.cerrada && g.fechaFin && dataset.tcHistory.length > 0) {
-      const endDate = g.fechaFin.slice(0, 10);
-      const match = dataset.tcHistory.find((entry) => entry.fecha <= endDate);
+    const yrMatch = (g.nombre || g.id).match(/\b(20\d{2}|19\d{2})\b/);
+    const endDate = g.fechaFin ? g.fechaFin.slice(0, 10) : yrMatch ? `${yrMatch[1]}-12-31` : '';
+    if (endDate && dataset.tcHistory.length > 0) {
+      const match = dataset.tcHistory.find((entry) => entry.fecha && entry.fecha <= endDate);
       if (match) return match.valor;
     }
+    let lastMovTc: number | null = null;
+    for (const m of dataset.movements) {
+      if (matchesGestion(m.gestion, m.fecha, gestionId, dataset.gestionesById) && m.tc && m.tc > 0) {
+        lastMovTc = m.tc;
+      }
+    }
+    if (lastMovTc !== null && lastMovTc > 0) {
+      return lastMovTc;
+    }
   }
-  return dataset.latestTc;
+  return openTc;
 }
 
 async function loadAccountingDatasetLocal(): Promise<AccountingDataset> {
@@ -894,6 +927,7 @@ export async function computeLibroDiarioLocal(filters: {
     const hasTcVigente = typeof tcVigente === 'number' && Number.isFinite(tcVigente) && tcVigente > 0;
     const debeHoyBs = hasTcVigente && m.debeUsd !== 0 ? round2(m.debeUsd * tcVigente) : 0;
     const haberHoyBs = hasTcVigente && m.haberUsd !== 0 ? round2(m.haberUsd * tcVigente) : 0;
+    const origen = resolveMovementOrigen(m);
 
     return {
       id: m.id,
@@ -912,6 +946,7 @@ export async function computeLibroDiarioLocal(filters: {
       tc: tcAplicado,
       debeHoyBs: debeHoyBs || null,
       haberHoyBs: haberHoyBs || null,
+      origen: origen || undefined,
     };
   });
 }
@@ -923,7 +958,7 @@ export async function computeLibroDiarioLocal(filters: {
 export async function computeLibroMayorLocal(
   gestion: string,
   accountKey: string,
-  filters?: { desde?: string; hasta?: string }
+  filters?: { desde?: string; hasta?: string; tcVigente?: number | null }
 ): Promise<ResolvedReportResult<LedgerData>> {
   if (!accountKey) {
     return { data: null, validation: 'verified', hasOfficialReference: false };
@@ -954,7 +989,7 @@ export async function computeLibroMayorLocal(
   const targetRank = !allMode
     ? resolveGestionRank(gestion, targetGestionObj?.fechaInicio || '', ds.gestionRankById)
     : null;
-  const effectiveTc = resolveEffectiveTc(ds, allMode ? '' : gestion);
+  const effectiveTc = resolveEffectiveTc(ds, allMode ? '' : gestion, filters?.tcVigente);
 
   let saldoInicialBs = 0;
   let saldoInicialUsd = 0;
@@ -971,7 +1006,9 @@ export async function computeLibroMayorLocal(
       if (matchesGestion(m.gestion, m.fecha, gestion, ds.gestionesById)) {
         if (filters?.desde && m.fecha && m.fecha < filters.desde) {
           saldoInicialBs += signFor(m.debeBs, m.haberBs);
-          saldoInicialUsd += signFor(m.debeUsd, m.haberUsd);
+          if (!m.esAjusteTc) {
+            saldoInicialUsd += signFor(m.debeUsd, m.haberUsd);
+          }
         } else if (!filters?.hasta || !m.fecha || m.fecha <= filters.hasta) {
           periodMovs.push(m);
         }
@@ -983,13 +1020,17 @@ export async function computeLibroMayorLocal(
           (targetRank === null && m.gestion && m.gestion < gestion);
         if (isPrior) {
           saldoInicialBs += signFor(m.debeBs, m.haberBs);
-          saldoInicialUsd += signFor(m.debeUsd, m.haberUsd);
+          if (!m.esAjusteTc) {
+            saldoInicialUsd += signFor(m.debeUsd, m.haberUsd);
+          }
         }
       }
     } else {
       if (filters?.desde && m.fecha && m.fecha < filters.desde) {
         saldoInicialBs += signFor(m.debeBs, m.haberBs);
-        saldoInicialUsd += signFor(m.debeUsd, m.haberUsd);
+        if (!m.esAjusteTc) {
+          saldoInicialUsd += signFor(m.debeUsd, m.haberUsd);
+        }
       } else if (!filters?.hasta || !m.fecha || m.fecha <= filters.hasta) {
         periodMovs.push(m);
       }
@@ -1010,17 +1051,20 @@ export async function computeLibroMayorLocal(
 
   const ledgerRows: LedgerRow[] = periodMovs.map((m) => {
     const deltaBs = signFor(m.debeBs, m.haberBs);
-    const deltaUsd = signFor(m.debeUsd, m.haberUsd);
+    const deltaUsd = m.esAjusteTc ? 0 : signFor(m.debeUsd, m.haberUsd);
     runningHistBs += deltaBs;
     runningUsd += deltaUsd;
     if (m.esAjusteTc) {
       explicitFxAdjustmentBs += deltaBs;
     }
 
+    const rowSaldoBs = round2(runningHistBs);
     const rowSaldoHoyBs =
       account?.isUsd && account.actualizaTc && effectiveTc
         ? round2(runningUsd * effectiveTc)
-        : round2(runningHistBs);
+        : rowSaldoBs;
+
+    const origen = resolveMovementOrigen(m);
 
     return {
       id: m.id,
@@ -1034,7 +1078,9 @@ export async function computeLibroMayorLocal(
       debeBs: m.debeBs || null,
       haberBs: m.haberBs || null,
       saldoUsd: round2(runningUsd),
+      saldoBs: rowSaldoBs,
       saldoHoyBs: rowSaldoHoyBs,
+      origen: origen || undefined,
     };
   });
 
@@ -1090,6 +1136,125 @@ function sumTreeNodes(nodes: HierarchyNode[]): { bs: number; usd: number } {
     usd += n.montoUsd ?? 0;
   }
   return { bs: round2(bs), usd: round2(usd) };
+}
+
+function normalizeHeadingKey(value?: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function nodeMatchesHeading(node: HierarchyNode, candidates: Set<string>): boolean {
+  const names = [node.nombre, node.nombreEs, node.nombreDe];
+  return names.some((n) => {
+    const k = normalizeHeadingKey(n);
+    return Boolean(k && candidates.has(k));
+  });
+}
+
+function isNodeZeroTree(node: HierarchyNode): boolean {
+  if (Math.abs(node.montoBs ?? 0) >= 0.005 || Math.abs(node.montoUsd ?? 0) >= 0.005) {
+    return false;
+  }
+  if (!node.hijos || node.hijos.length === 0) return true;
+  return node.hijos.every(isNodeZeroTree);
+}
+
+export function unwrapCategoryContainer(nodes: HierarchyNode[], aliases: string[]): HierarchyNode[] {
+  const set = new Set(aliases.map(normalizeHeadingKey));
+  const out: HierarchyNode[] = [];
+  for (const node of nodes) {
+    const isGroup = node.esCuentaImputable === false || Boolean(node.hijos && node.hijos.length > 0);
+    if (isGroup && nodeMatchesHeading(node, set)) {
+      if (node.hijos && node.hijos.length > 0) {
+        out.push(...unwrapCategoryContainer(node.hijos, aliases));
+      } else if (Math.abs(node.montoBs ?? 0) >= 0.005 || Math.abs(node.montoUsd ?? 0) >= 0.005) {
+        out.push(node);
+      }
+      continue;
+    }
+    out.push(node);
+  }
+  return out;
+}
+
+function stripZeroResultsPlaceholder(nodes: HierarchyNode[], hasComputedResults: boolean): HierarchyNode[] {
+  if (!hasComputedResults) return nodes;
+  const resultAliases = new Set([
+    'resultados por gestion',
+    'resultado por gestion',
+    'resultados de la gestion',
+    'resultado de la gestion',
+    'ergebnisse nach geschaftsjahr',
+  ]);
+  const out: HierarchyNode[] = [];
+  for (const node of nodes) {
+    if (nodeMatchesHeading(node, resultAliases) && isNodeZeroTree(node)) {
+      continue;
+    }
+    if (node.hijos && node.hijos.length > 0) {
+      out.push({
+        ...node,
+        hijos: stripZeroResultsPlaceholder(node.hijos, hasComputedResults),
+      });
+    } else {
+      out.push(node);
+    }
+  }
+  return out;
+}
+
+function partitionCurrentNonCurrent(
+  nodes: HierarchyNode[],
+  accountsByKey: Map<string, NormalizedAccount>,
+  corrienteAliases: string[],
+  noCorrienteAliases: string[]
+): { corriente: HierarchyNode[]; noCorriente: HierarchyNode[] } {
+  const cSet = new Set(corrienteAliases.map(normalizeHeadingKey));
+  const ncSet = new Set(noCorrienteAliases.map(normalizeHeadingKey));
+  const corriente: HierarchyNode[] = [];
+  const noCorriente: HierarchyNode[] = [];
+
+  for (const node of nodes) {
+    const isGroup = node.esCuentaImputable === false || Boolean(node.hijos && node.hijos.length > 0);
+    if (isGroup && nodeMatchesHeading(node, cSet)) {
+      if (node.hijos && node.hijos.length > 0) {
+        corriente.push(...node.hijos);
+      } else if (Math.abs(node.montoBs ?? 0) >= 0.005 || Math.abs(node.montoUsd ?? 0) >= 0.005) {
+        corriente.push(node);
+      }
+      continue;
+    }
+    if (isGroup && nodeMatchesHeading(node, ncSet)) {
+      if (node.hijos && node.hijos.length > 0) {
+        noCorriente.push(...node.hijos);
+      } else if (Math.abs(node.montoBs ?? 0) >= 0.005 || Math.abs(node.montoUsd ?? 0) >= 0.005) {
+        noCorriente.push(node);
+      }
+      continue;
+    }
+
+    const acc = node.codigo ? accountsByKey.get(node.codigo) : undefined;
+    const text = normalizeHeadingKey(`${node.nombre} ${node.nombreEs || ''} ${node.nombreDe || ''}`);
+    const looksNonCurrent =
+      (acc && !acc.esCorriente) ||
+      text.includes('no corriente') ||
+      text.includes('largo plazo') ||
+      text.includes('activo fijo') ||
+      text.includes('anlagevermogen') ||
+      text.includes('langfristig');
+
+    if (looksNonCurrent) {
+      noCorriente.push(node);
+    } else {
+      corriente.push(node);
+    }
+  }
+
+  return { corriente, noCorriente };
 }
 
 // ============================================================================
@@ -1271,8 +1436,20 @@ export async function computeEstadoResultadosLocal(
 
   const ingresosAccounts = ds.accounts.filter((a) => a.category === 'ingreso');
   const gastosAccounts = ds.accounts.filter((a) => a.category === 'gasto');
-  const ingresosNodes = buildCategoryAccountTree(ingresosAccounts, ingBalances);
-  const gastosNodes = buildCategoryAccountTree(gastosAccounts, gasBalances);
+  const ingresosNodes = unwrapCategoryContainer(buildCategoryAccountTree(ingresosAccounts, ingBalances), [
+    'ingreso',
+    'ingresos',
+    'ertrag',
+    'ertrage',
+  ]);
+  const gastosNodes = unwrapCategoryContainer(buildCategoryAccountTree(gastosAccounts, gasBalances), [
+    'gasto',
+    'gastos',
+    'egreso',
+    'egresos',
+    'aufwand',
+    'aufwendungen',
+  ]);
 
   // Sum strictly from rendered tree roots so group totals, subtotals, and net result match to the cent
   const ingTotals = sumTreeNodes(ingresosNodes);
@@ -1313,11 +1490,12 @@ export async function computeEstadoResultadosLocal(
 }
 
 // ============================================================================
-// 4. BALANCE GENERAL (Real Plan de Cuentas hierarchy + accumulated balances)
+// 4. BALANCE GENERAL (Real Plan de Cuentas hierarchy + valuation rules)
 // ============================================================================
 
 export async function computeBalanceGeneralLocal(
-  gestion: string
+  gestion: string,
+  tcVigenteOverride?: number | null
 ): Promise<ResolvedReportResult<BalanceSheetData>> {
   const allMode = !gestion || isAllGestiones(gestion);
   const official = allMode ? null : await readCachedReportLocal<BalanceSheetData>('balance', gestion);
@@ -1335,7 +1513,7 @@ export async function computeBalanceGeneralLocal(
   const targetRank = !allMode
     ? resolveGestionRank(gestion, targetObj?.fechaFin || targetObj?.fechaInicio || '', ds.gestionRankById)
     : null;
-  const effectiveTc = resolveEffectiveTc(ds, allMode ? '' : gestion);
+  const effectiveTc = resolveEffectiveTc(ds, allMode ? '' : gestion, tcVigenteOverride);
 
   const bsBalances = new Map<string, { bsHist: number; usd: number }>();
   // Track P&L per gestion and account INCLUDING esCierre so closed years (already in Patrimonio) net to 0
@@ -1364,7 +1542,9 @@ export async function computeBalanceGeneralLocal(
       const cur = bsBalances.get(key) || { bsHist: 0, usd: 0 };
       const sign = acc.nature === 'acreedora' ? -1 : 1;
       cur.bsHist += sign * (m.debeBs - m.haberBs);
-      cur.usd += sign * (m.debeUsd - m.haberUsd);
+      if (!m.esAjusteTc) {
+        cur.usd += sign * (m.debeUsd - m.haberUsd);
+      }
       bsBalances.set(key, cur);
     } else if (acc.category === 'ingreso' || acc.category === 'gasto') {
       const gKey = m.gestion || (!allMode ? gestion : '') || (m.fecha ? m.fecha.slice(0, 4) : '—');
@@ -1389,6 +1569,7 @@ export async function computeBalanceGeneralLocal(
     }
   }
 
+  // Apply currency valuation rules BEFORE grouping & calculating subtotals
   const evaluatedBalances = new Map<string, { bs: number; usd: number }>();
   for (const acc of ds.accounts) {
     const raw =
@@ -1396,37 +1577,69 @@ export async function computeBalanceGeneralLocal(
       (acc.id ? bsBalances.get(acc.id) : undefined) ||
       bsBalances.get(acc.codigo);
     if (!raw) continue;
-    const bsVal =
-      acc.isUsd && acc.actualizaTc && effectiveTc ? round2(raw.usd * effectiveTc) : round2(raw.bsHist);
-    const usdVal = round2(raw.usd);
+
+    let bsVal: number;
+    let usdVal: number;
+
+    if (!acc.isUsd) {
+      // Accounts with original currency Bs: preserve accumulated Bs; compute USD = Bs / valuation TC from unrounded total (0 if Bs === 0)
+      bsVal = normalizeZero(round2(raw.bsHist));
+      usdVal =
+        Math.abs(bsVal) < 0.005
+          ? 0
+          : effectiveTc !== null && effectiveTc > 0
+            ? normalizeZero(round2(raw.bsHist / effectiveTc))
+            : normalizeZero(round2(raw.usd));
+    } else if (acc.actualizaTc) {
+      // USD accounts with FX valuation enabled: preserve USD; compute Bs = USD * valuation TC from unrounded USD total
+      usdVal = normalizeZero(round2(raw.usd));
+      bsVal =
+        Math.abs(usdVal) < 0.005
+          ? 0
+          : effectiveTc !== null && effectiveTc > 0
+            ? normalizeZero(round2(raw.usd * effectiveTc))
+            : normalizeZero(round2(raw.bsHist));
+    } else {
+      // USD accounts with automatic FX valuation disabled: keep historical Bs and USD as recorded
+      bsVal = normalizeZero(round2(raw.bsHist));
+      usdVal = normalizeZero(round2(raw.usd));
+    }
+
     const entry = { bs: bsVal, usd: usdVal };
     evaluatedBalances.set(acc.recordId, entry);
     if (acc.id) evaluatedBalances.set(acc.id, entry);
     if (acc.codigo) evaluatedBalances.set(acc.codigo, entry);
   }
 
-  const activosCorrientes = buildCategoryAccountTree(
-    ds.accounts.filter((a) => a.category === 'activo' && a.esCorriente),
-    evaluatedBalances
+  const allActivoTree = unwrapCategoryContainer(
+    buildCategoryAccountTree(
+      ds.accounts.filter((a) => a.category === 'activo'),
+      evaluatedBalances
+    ),
+    ['activo', 'activos', 'aktiva']
   );
-  const activosNoCorrientes = buildCategoryAccountTree(
-    ds.accounts.filter((a) => a.category === 'activo' && !a.esCorriente),
-    evaluatedBalances
-  );
-  const pasivosCorrientes = buildCategoryAccountTree(
-    ds.accounts.filter((a) => a.category === 'pasivo' && a.esCorriente),
-    evaluatedBalances
-  );
-  const pasivosNoCorrientes = buildCategoryAccountTree(
-    ds.accounts.filter((a) => a.category === 'pasivo' && !a.esCorriente),
-    evaluatedBalances
-  );
-  const patrimonio = buildCategoryAccountTree(
-    ds.accounts.filter((a) => a.category === 'patrimonio'),
-    evaluatedBalances
+  const { corriente: activosCorrientes, noCorriente: activosNoCorrientes } = partitionCurrentNonCurrent(
+    allActivoTree,
+    ds.accountsByKey,
+    ['activo corriente', 'activos corrientes', 'umlaufvermogen'],
+    ['activo no corriente', 'activos no corrientes', 'anlagevermogen']
   );
 
-  const resultadosPorGestion = Array.from(annualAccountNets.entries())
+  const allPasivoTree = unwrapCategoryContainer(
+    buildCategoryAccountTree(
+      ds.accounts.filter((a) => a.category === 'pasivo'),
+      evaluatedBalances
+    ),
+    ['pasivo', 'pasivos', 'passiva', 'fremdkapital']
+  );
+  const { corriente: pasivosCorrientes, noCorriente: pasivosNoCorrientes } = partitionCurrentNonCurrent(
+    allPasivoTree,
+    ds.accountsByKey,
+    ['pasivo corriente', 'pasivos corrientes', 'kurzfristige verbindlichkeiten'],
+    ['pasivo no corriente', 'pasivos no corrientes', 'langfristige verbindlichkeiten']
+  );
+
+  const rawResultadosPorGestion = Array.from(annualAccountNets.entries())
     .sort(([a], [b]) => {
       const ra = resolveGestionRank(a, '', ds.gestionRankById) ?? 0;
       const rb = resolveGestionRank(b, '', ds.gestionRankById) ?? 0;
@@ -1439,17 +1652,29 @@ export async function computeBalanceGeneralLocal(
       let gasUsd = 0;
       for (const item of perAcc.values()) {
         if (item.cat === 'ingreso') {
-          ingBs += round2(item.bs);
-          ingUsd += round2(item.usd);
+          ingBs += item.bs;
+          ingUsd += item.usd;
         } else {
-          gasBs += round2(item.bs);
-          gasUsd += round2(item.usd);
+          gasBs += item.bs;
+          gasUsd += item.usd;
         }
       }
+      const montoBs = normalizeZero(round2(ingBs - gasBs));
+      const histUsd = normalizeZero(round2(ingUsd - gasUsd));
+      const gRowObj = ds.gestionesById.get(gKey);
+      const rowTc = gRowObj?.cerrada ? resolveEffectiveTc(ds, gKey, tcVigenteOverride) : effectiveTc;
+      const montoUsd =
+        Math.abs(montoBs) < 0.005
+          ? 0
+          : rowTc !== null && rowTc > 0
+            ? normalizeZero(round2(montoBs / rowTc))
+            : histUsd;
+
       return {
         gestion: gKey,
-        montoBs: round2(round2(ingBs) - round2(gasBs)),
-        montoUsd: round2(round2(ingUsd) - round2(gasUsd)),
+        montoBs,
+        montoUsd,
+        histUsd,
       };
     })
     .filter(
@@ -1457,17 +1682,42 @@ export async function computeBalanceGeneralLocal(
         !(
           gestionesWithCierre.has(item.gestion) &&
           Math.abs(item.montoBs) <= 0.004 &&
-          Math.abs(item.montoUsd) <= 0.004
+          Math.abs(item.histUsd) <= 0.004
         )
-    );
+    )
+    .map(({ gestion: gName, montoBs, montoUsd }) => ({
+      gestion: gName,
+      montoBs,
+      montoUsd,
+    }));
+
+  const patrimonioUnwrapped = unwrapCategoryContainer(
+    buildCategoryAccountTree(
+      ds.accounts.filter((a) => a.category === 'patrimonio'),
+      evaluatedBalances
+    ),
+    ['patrimonio', 'patrimonio neto', 'eigenkapital']
+  );
+  const patrimonio = stripZeroResultsPlaceholder(patrimonioUnwrapped, rawResultadosPorGestion.length > 0);
 
   const acSum = sumTreeNodes(activosCorrientes);
   const ancSum = sumTreeNodes(activosNoCorrientes);
   const pcSum = sumTreeNodes(pasivosCorrientes);
   const pncSum = sumTreeNodes(pasivosNoCorrientes);
   const patSum = sumTreeNodes(patrimonio);
-  const resSumBs = round2(resultadosPorGestion.reduce((s, r) => s + (r.montoBs ?? 0), 0));
-  const resSumUsd = round2(resultadosPorGestion.reduce((s, r) => s + (r.montoUsd ?? 0), 0));
+  const resSumBs = round2(rawResultadosPorGestion.reduce((s, r) => s + (r.montoBs ?? 0), 0));
+  const resSumUsd = round2(rawResultadosPorGestion.reduce((s, r) => s + (r.montoUsd ?? 0), 0));
+
+  const totalActivosBs = round2(acSum.bs + ancSum.bs);
+  const totalActivosUsd = round2(acSum.usd + ancSum.usd);
+  const totalPasivosBs = round2(pcSum.bs + pncSum.bs);
+  const totalPasivosUsd = round2(pcSum.usd + pncSum.usd);
+  const totalPatrimonioBs = round2(patSum.bs + resSumBs);
+  const totalPatrimonioUsd = round2(patSum.usd + resSumUsd);
+  const totalPasivosPatrimonioBs = round2(totalPasivosBs + totalPatrimonioBs);
+  const totalPasivosPatrimonioUsd = round2(totalPasivosUsd + totalPatrimonioUsd);
+  const diferenciaCuadreBs = normalizeZero(round2(totalActivosBs - totalPasivosPatrimonioBs));
+  const diferenciaCuadreUsd = normalizeZero(round2(totalActivosUsd - totalPasivosPatrimonioUsd));
 
   const localBalance: BalanceSheetData = {
     activosCorrientes,
@@ -1475,13 +1725,18 @@ export async function computeBalanceGeneralLocal(
     pasivosCorrientes,
     pasivosNoCorrientes,
     patrimonio,
-    resultadosPorGestion,
-    totalActivosBs: round2(acSum.bs + ancSum.bs),
-    totalActivosUsd: round2(acSum.usd + ancSum.usd),
-    totalPasivosBs: round2(pcSum.bs + pncSum.bs),
-    totalPasivosUsd: round2(pcSum.usd + pncSum.usd),
-    totalPatrimonioBs: round2(patSum.bs + resSumBs),
-    totalPatrimonioUsd: round2(patSum.usd + resSumUsd),
+    resultadosPorGestion: rawResultadosPorGestion,
+    totalActivosBs,
+    totalActivosUsd,
+    totalPasivosBs,
+    totalPasivosUsd,
+    totalPatrimonioBs,
+    totalPatrimonioUsd,
+    totalPasivosPatrimonioBs,
+    totalPasivosPatrimonioUsd,
+    diferenciaCuadreBs,
+    diferenciaCuadreUsd,
+    tcUtilizado: effectiveTc,
   };
 
   if (official) {
@@ -1747,139 +2002,475 @@ export interface ChurchViewData {
   priorPaymentsUsd: number;
   transferredToLiabilityBs: number;
   transferredToLiabilityUsd: number;
+  saldoHistoricoBs: number | null;
+  saldoHistoricoUsd: number | null;
+  pendienteGestionBs: number | null;
+  pendienteGestionUsd: number | null;
+  totalPendienteBs: number | null;
+  totalPendienteUsd: number | null;
+  effectiveSummaryGestion: string;
+  isHistoricalGestion: boolean;
   validation: ReportValidationState;
 }
 
-export async function computeChurchModuleLocal(gestion: string): Promise<ChurchViewData> {
+export function findIglesiaExpenseAccount(
+  accounts: AccountItem[],
+  config?: Record<string, unknown> | null
+): AccountItem | null {
+  const activeImputable = accounts.filter(
+    (a) => a.activo !== false && a.esGrupo !== true && a.permiteMovimientos !== false && a.imputable !== false
+  );
+  if (activeImputable.length === 0) return null;
+
+  if (config && typeof config === 'object') {
+    const cfgKeys = [
+      'ID_Cuenta_Iglesia',
+      'idCuentaIglesia',
+      'cuentaIglesiaId',
+      'cuentaGastoIglesia',
+      'ID_Cuenta_Iglesia_Gasto',
+      'idCuentaIglesiaGasto',
+      'cuentaDiezmo',
+      'ID_Cuenta_Diezmo',
+      'cuentaIglesia',
+    ];
+    for (const k of cfgKeys) {
+      const val = config[k];
+      if (typeof val === 'string' && val.trim()) {
+        const needle = val.trim().toLowerCase();
+        const exact = activeImputable.find(
+          (a) => a.id.toLowerCase() === needle || a.codigo.toLowerCase() === needle
+        );
+        if (exact) return exact;
+      }
+    }
+  }
+
+  const isExpense = (a: AccountItem): boolean => {
+    const tipo = (a.tipo || '').toUpperCase();
+    if (tipo.includes('GASTO') || tipo.includes('EGRESO')) return true;
+    const c = (a.codigo || '').trim()[0];
+    return c === '5' || c === '6';
+  };
+
+  const expenseCandidates = activeImputable.filter((a) => {
+    if (!isExpense(a)) return false;
+    const text = `${a.nombreEs || ''} ${a.nombre || ''} ${a.nombreDe || ''}`.toLowerCase();
+    return !text.includes('por pagar') && !text.includes('pasivo');
+  });
+
+  const exactChurch10 = expenseCandidates.find((a) => {
+    const text = `${a.nombreEs || ''} ${a.nombre || ''} ${a.nombreDe || ''}`.toLowerCase();
+    const hasChurchWord =
+      text.includes('iglesia') || text.includes('kirche') || text.includes('diezmo') || text.includes('zehnt');
+    const has10 = text.includes('10%') || text.includes('10 %') || text.includes('diezmo') || text.includes('zehnt');
+    return hasChurchWord && has10;
+  });
+  if (exactChurch10) return exactChurch10;
+
+  return (
+    expenseCandidates.find((a) => {
+      const text = `${a.nombreEs || ''} ${a.nombre || ''} ${a.nombreDe || ''}`.toLowerCase();
+      return (
+        text.includes('iglesia') ||
+        text.includes('kirche') ||
+        text.includes('diezmo') ||
+        text.includes('zehnt')
+      );
+    }) || null
+  );
+}
+
+export function resolveUsdWithTc(
+  bs: number | null | undefined,
+  usd: number | null | undefined,
+  tc: number | null
+): number | null {
+  if (bs === null || bs === undefined) return usd ?? null;
+  if (Math.abs(bs) < 0.005) return 0;
+  if (typeof tc === 'number' && Number.isFinite(tc) && tc > 0) {
+    return round2(bs / tc);
+  }
+  return usd !== null && usd !== undefined && Number.isFinite(usd) ? round2(usd) : null;
+}
+
+function resolveCardUsdByTc(
+  bs: number | null | undefined,
+  fallbackUsd: number | null | undefined,
+  tc: number | null
+): number | null {
+  return resolveUsdWithTc(bs, fallbackUsd, tc);
+}
+
+export async function computeChurchModuleLocal(
+  gestion: string,
+  activeGestionOverride?: string,
+  tcVigenteOverride?: number | null
+): Promise<ChurchViewData> {
   const allMode = isAllGestiones(gestion);
-  const [officialSummary, officialObligations, localRecords, summariesByGestion] = await Promise.all([
-    readIglesiaSummaryLocal(gestion),
-    readIglesiaObligationsLocal(gestion),
-    readIglesiaRecordsLocal(gestion),
-    allMode ? readAllIglesiaSummariesMapLocal() : Promise.resolve(new Map<string, ChurchSummaryData>()),
+
+  const [ds, storedActiveGestion, rawGlobalObligations, allLocalRecords, configData] = await Promise.all([
+    loadAccountingDatasetLocal(),
+    readActiveGestionLocal(),
+    readIglesiaObligationsLocal(),
+    readIglesiaRecordsLocal(),
+    readConfigLocal(),
   ]);
 
-  // Separate prior-year obligation payments & liability transfers so expenses are NEVER duplicated
+  const effectiveTc =
+    typeof tcVigenteOverride === 'number' && Number.isFinite(tcVigenteOverride) && tcVigenteOverride > 0
+      ? tcVigenteOverride
+      : ds.latestTc;
+
+  const fallbackDatasetActive =
+    ds.gestiones.find((g) => g.activa)?.id ||
+    [...ds.gestiones].sort((a, b) => String(b.id).localeCompare(String(a.id)))[0]?.id ||
+    '';
+
+  const resolvedActiveGestion =
+    (activeGestionOverride && !isAllGestiones(activeGestionOverride) ? activeGestionOverride : '') ||
+    (storedActiveGestion && !isAllGestiones(storedActiveGestion) ? storedActiveGestion : '') ||
+    fallbackDatasetActive;
+
+  const summaryTargetGestion = allMode ? resolvedActiveGestion : gestion;
+  const yrMatch = summaryTargetGestion.match(/\b(20\d{2}|19\d{2})\b/);
+  const targetYear = yrMatch ? Number(yrMatch[1]) : null;
+
+  const officialSummary = summaryTargetGestion
+    ? await readIglesiaSummaryLocal(summaryTargetGestion, resolvedActiveGestion)
+    : await readIglesiaSummaryLocal(gestion, resolvedActiveGestion);
+
+  const targetRecords = summaryTargetGestion
+    ? allLocalRecords.filter((rec) => {
+        if (!rec.gestion && !rec.fecha) return allMode;
+        return matchesGestion(rec.gestion || '', rec.fecha || '', summaryTargetGestion, ds.gestionesById);
+      })
+    : allLocalRecords;
+
+  const records = (allMode ? allLocalRecords : targetRecords).map((rec) => ({
+    ...rec,
+    montoUsd: resolveUsdWithTc(rec.montoBs, rec.montoUsd, effectiveTc),
+    baseUsd: resolveUsdWithTc(rec.baseBs, rec.baseUsd, effectiveTc),
+  }));
+
+  // Separate prior-year obligation payments, liability transfers, discounts & aportes for target gestión
   let localPriorPaymentsBs = 0;
   let localPriorPaymentsUsd = 0;
   let localTransferredBs = 0;
   let localTransferredUsd = 0;
   let localAportesBs = 0;
   let localAportesUsd = 0;
+  let localDescuentosBs = 0;
+  let localDescuentosUsd = 0;
+  let localIngresosRecBs = 0;
+  let localIngresosRecUsd = 0;
 
-  // For ALL_GESTIONES mode, track records from gestiones NOT yet covered by official cached summaries
-  let uncachedBaseBs = 0;
-  let uncachedBaseUsd = 0;
-  let uncachedDiezmoBs = 0;
-  let uncachedDiezmoUsd = 0;
-  let uncachedAportesBs = 0;
-  let uncachedAportesUsd = 0;
-  let uncachedTransferredBs = 0;
-  let uncachedTransferredUsd = 0;
-  let uncachedPriorPaymentsBs = 0;
-  let uncachedPriorPaymentsUsd = 0;
-  let hasUncachedRecords = false;
-
-  for (const rec of localRecords) {
+  for (const rec of targetRecords) {
     const bs = rec.montoBs ?? 0;
     const usd = rec.montoUsd ?? 0;
-    const isCoveredByOfficial = allMode && rec.gestion ? summariesByGestion.has(rec.gestion) : false;
-
     if (rec.categoria === 'pago_anterior') {
       localPriorPaymentsBs += bs;
       localPriorPaymentsUsd += usd;
-      if (allMode && !isCoveredByOfficial) {
-        hasUncachedRecords = true;
-        uncachedPriorPaymentsBs += bs;
-        uncachedPriorPaymentsUsd += usd;
-      }
     } else if (rec.categoria === 'transferencia_pasivo') {
       localTransferredBs += bs;
       localTransferredUsd += usd;
-      if (allMode && !isCoveredByOfficial) {
-        hasUncachedRecords = true;
-        uncachedTransferredBs += bs;
-        uncachedTransferredUsd += usd;
-      }
     } else if (rec.categoria === 'aporte') {
       localAportesBs += bs;
       localAportesUsd += usd;
-      if (allMode && !isCoveredByOfficial) {
-        hasUncachedRecords = true;
-        uncachedAportesBs += bs;
-        uncachedAportesUsd += usd;
-      }
-    } else if (rec.categoria === 'ingreso_sujeto' && allMode && !isCoveredByOfficial) {
-      hasUncachedRecords = true;
-      const baseBs = rec.baseBs ?? bs;
-      const baseUsd = rec.baseUsd ?? usd;
-      uncachedBaseBs += baseBs;
-      uncachedBaseUsd += baseUsd;
-      uncachedDiezmoBs += baseBs * 0.1;
-      uncachedDiezmoUsd += baseUsd * 0.1;
+    } else if (rec.categoria === 'descuento_base') {
+      localDescuentosBs += rec.baseBs ?? bs;
+      localDescuentosUsd += rec.baseUsd ?? usd;
+    } else if (rec.categoria === 'ingreso_sujeto') {
+      localIngresosRecBs += rec.baseBs ?? bs;
+      localIngresosRecUsd += rec.baseUsd ?? usd;
     }
   }
 
-  let effectiveSummary = officialSummary;
-  if (allMode && hasUncachedRecords) {
-    const baseBs = round2((officialSummary?.baseCalculoBs ?? 0) + uncachedBaseBs);
-    const baseUsd = round2((officialSummary?.baseCalculoUsd ?? 0) + uncachedBaseUsd);
-    const diezmoBs = round2((officialSummary?.diezmoCalculadoBs ?? 0) + uncachedDiezmoBs);
-    const diezmoUsd = round2((officialSummary?.diezmoCalculadoUsd ?? 0) + uncachedDiezmoUsd);
-    const aportadoBs = round2((officialSummary?.aportadoBs ?? 0) + uncachedAportesBs);
-    const aportadoUsd = round2((officialSummary?.aportadoUsd ?? 0) + uncachedAportesUsd);
-    const transBs = round2((officialSummary?.transferidoPasivoBs ?? 0) + uncachedTransferredBs);
-    const transUsd = round2((officialSummary?.transferidoPasivoUsd ?? 0) + uncachedTransferredUsd);
-    const pagosAntBs = round2((officialSummary?.pagosAnterioresBs ?? 0) + uncachedPriorPaymentsBs);
-    const pagosAntUsd = round2((officialSummary?.pagosAnterioresUsd ?? 0) + uncachedPriorPaymentsUsd);
-    const uncachedPendingBs = round2(uncachedDiezmoBs - uncachedAportesBs - uncachedTransferredBs);
-    const uncachedPendingUsd = round2(uncachedDiezmoUsd - uncachedAportesUsd - uncachedTransferredUsd);
+  // Filter global obligations cleanly (never duplicate, keep IGLESIA_HISTORICA and prior years)
+  const visibleObligations = rawGlobalObligations.filter((o) => {
+    const key = String(o.gestionId || o.id || '').toUpperCase();
+    if (key === 'IGLESIA_HISTORICA' || o.anio === null || o.esHistorica) return true;
+    if (allMode || targetYear === null) return true;
+    return typeof o.anio === 'number' ? o.anio <= targetYear : true;
+  });
+
+  const obligations: ChurchObligationItem[] = visibleObligations.map((o) => {
+    const pendBs = o.pendienteBs ?? o.montoBs ?? null;
+    const pendUsd = resolveCardUsdByTc(pendBs, o.pendienteUsd ?? o.montoUsd, effectiveTc);
+    return {
+      ...o,
+      pendienteUsd: pendUsd,
+      montoUsd: resolveCardUsdByTc(o.montoBs, o.montoUsd, effectiveTc),
+      calculadoUsd: resolveUsdWithTc(o.calculadoBs, o.calculadoUsd, effectiveTc),
+      reconocidoUsd: resolveUsdWithTc(o.reconocidoBs, o.reconocidoUsd, effectiveTc),
+      diferenciaRedondeoUsd: resolveUsdWithTc(o.diferenciaRedondeoBs, o.diferenciaRedondeoUsd, effectiveTc),
+      pagadoUsd: resolveUsdWithTc(o.pagadoBs, o.pagadoUsd, effectiveTc),
+    };
+  });
+
+  let effectiveSummary: ChurchSummaryData | null = officialSummary;
+
+  const isExplicitHistoricalTarget =
+    officialSummary?.esHistorica !== undefined
+      ? Boolean(officialSummary.esHistorica)
+      : targetYear !== null && targetYear <= 2025;
+
+  // Local 2026+ fallback computation from synced movements & church records when officialSummary is not yet cached (offline)
+  if (!effectiveSummary && !isExplicitHistoricalTarget && summaryTargetGestion && ds.isV2) {
+    const iglesiaExpenseAcc = findIglesiaExpenseAccount(ds.accounts, configData);
+    let movIngresosBs = 0;
+    let movIngresosUsd = 0;
+    let movAportesBs = 0;
+    for (const m of ds.movements) {
+      if (m.esCierre) continue;
+      if (!matchesGestion(m.gestion, m.fecha, summaryTargetGestion, ds.gestionesById)) continue;
+      const acc = m.cuenta;
+      if (!acc) continue;
+      if (acc.sujetoIglesia && acc.category === 'ingreso') {
+        movIngresosBs += m.haberBs - m.debeBs;
+        movIngresosUsd += m.haberUsd - m.debeUsd;
+      } else if (
+        iglesiaExpenseAcc &&
+        (acc.recordId === iglesiaExpenseAcc.id || acc.codigo === iglesiaExpenseAcc.codigo)
+      ) {
+        movAportesBs += m.debeBs - m.haberBs;
+      }
+    }
+
+    const ingBs = round2(Math.abs(movIngresosBs) >= 0.005 ? movIngresosBs : localIngresosRecBs);
+    const ingUsd = resolveUsdWithTc(
+      ingBs,
+      Math.abs(movIngresosUsd) >= 0.005 ? movIngresosUsd : localIngresosRecUsd,
+      effectiveTc
+    );
+    const descBs = round2(localDescuentosBs);
+    const descUsd = resolveUsdWithTc(descBs, localDescuentosUsd, effectiveTc);
+    const baseBs = round2(ingBs - descBs);
+    const baseUsd = resolveUsdWithTc(
+      baseBs,
+      ingUsd !== null ? round2(ingUsd - (descUsd ?? 0)) : null,
+      effectiveTc
+    );
+    const deboBs = round2(baseBs * 0.1);
+    const deboUsd = resolveUsdWithTc(deboBs, baseUsd !== null ? round2(baseUsd * 0.1) : null, effectiveTc);
+    const entBs = round2(Math.abs(localAportesBs) >= 0.005 ? localAportesBs : movAportesBs);
+    const entUsd = resolveUsdWithTc(entBs, localAportesUsd, effectiveTc);
+    const transBs = round2(localTransferredBs);
+    const transUsd = resolveUsdWithTc(transBs, localTransferredUsd, effectiveTc);
+    const quedaBs = round2(Math.max(0, deboBs - entBs - transBs));
+    const quedaUsd = resolveUsdWithTc(quedaBs, null, effectiveTc);
+
     effectiveSummary = {
+      gestion: summaryTargetGestion,
+      anio: targetYear,
+      esHistorica: false,
+      ingresosSujetosBs: ingBs,
+      ingresosSujetosUsd: ingUsd,
+      descuentosBaseBs: descBs,
+      descuentosBaseUsd: descUsd,
       baseCalculoBs: baseBs,
       baseCalculoUsd: baseUsd,
-      diezmoCalculadoBs: diezmoBs,
-      diezmoCalculadoUsd: diezmoUsd,
-      aportadoBs,
-      aportadoUsd,
-      pendienteBs: round2((officialSummary?.pendienteBs ?? 0) + Math.max(0, uncachedPendingBs)),
-      pendienteUsd: round2((officialSummary?.pendienteUsd ?? 0) + Math.max(0, uncachedPendingUsd)),
+      deboEntregarBs: deboBs,
+      deboEntregarUsd: deboUsd,
+      diezmoCalculadoBs: deboBs,
+      diezmoCalculadoUsd: deboUsd,
+      entregadoBs: entBs,
+      entregadoUsd: entUsd,
+      aportadoBs: entBs,
+      aportadoUsd: entUsd,
       transferidoPasivoBs: transBs,
       transferidoPasivoUsd: transUsd,
-      pagosAnterioresBs: pagosAntBs,
-      pagosAnterioresUsd: pagosAntUsd,
+      quedaPorEntregarBs: quedaBs,
+      quedaPorEntregarUsd: quedaUsd,
+      pendienteBs: quedaBs,
+      pendienteUsd: quedaUsd,
+      pagadoEfectivoBs: entBs,
+      pagadoEfectivoUsd: entUsd,
+      pagosAnterioresBs: round2(localPriorPaymentsBs),
+      pagosAnterioresUsd: resolveUsdWithTc(localPriorPaymentsBs, localPriorPaymentsUsd, effectiveTc),
     };
   }
 
+  const isHistoricalGestion = allMode
+    ? false
+    : effectiveSummary?.esHistorica !== undefined
+      ? Boolean(effectiveSummary.esHistorica)
+      : targetYear !== null && targetYear <= 2025;
+
   const priorPaymentsBs = round2(effectiveSummary?.pagosAnterioresBs ?? localPriorPaymentsBs);
-  const priorPaymentsUsd = round2(effectiveSummary?.pagosAnterioresUsd ?? localPriorPaymentsUsd);
+  const priorPaymentsUsd =
+    resolveUsdWithTc(
+      priorPaymentsBs,
+      effectiveSummary?.pagosAnterioresUsd ?? localPriorPaymentsUsd,
+      effectiveTc
+    ) ?? 0;
   const transferredToLiabilityBs = round2(effectiveSummary?.transferidoPasivoBs ?? localTransferredBs);
-  const transferredToLiabilityUsd = round2(effectiveSummary?.transferidoPasivoUsd ?? localTransferredUsd);
+  const transferredToLiabilityUsd =
+    resolveUsdWithTc(
+      transferredToLiabilityBs,
+      effectiveSummary?.transferidoPasivoUsd ?? localTransferredUsd,
+      effectiveTc
+    ) ?? 0;
 
   const summary: ChurchSummaryData | null = effectiveSummary
     ? {
         ...effectiveSummary,
+        ingresosSujetosUsd: resolveUsdWithTc(
+          effectiveSummary.ingresosSujetosBs,
+          effectiveSummary.ingresosSujetosUsd,
+          effectiveTc
+        ),
+        descuentosBaseUsd: resolveUsdWithTc(
+          effectiveSummary.descuentosBaseBs,
+          effectiveSummary.descuentosBaseUsd,
+          effectiveTc
+        ),
+        baseCalculoUsd: resolveUsdWithTc(
+          effectiveSummary.baseCalculoBs,
+          effectiveSummary.baseCalculoUsd,
+          effectiveTc
+        ),
+        deboEntregarUsd: resolveUsdWithTc(
+          effectiveSummary.deboEntregarBs ?? effectiveSummary.diezmoCalculadoBs,
+          effectiveSummary.deboEntregarUsd ?? effectiveSummary.diezmoCalculadoUsd,
+          effectiveTc
+        ),
+        diezmoCalculadoUsd: resolveUsdWithTc(
+          effectiveSummary.diezmoCalculadoBs ?? effectiveSummary.deboEntregarBs,
+          effectiveSummary.diezmoCalculadoUsd ?? effectiveSummary.deboEntregarUsd,
+          effectiveTc
+        ),
+        entregadoUsd: resolveUsdWithTc(
+          effectiveSummary.entregadoBs ?? effectiveSummary.aportadoBs ?? effectiveSummary.pagadoEfectivoBs,
+          effectiveSummary.entregadoUsd ?? effectiveSummary.aportadoUsd ?? effectiveSummary.pagadoEfectivoUsd,
+          effectiveTc
+        ),
+        aportadoUsd: resolveUsdWithTc(
+          effectiveSummary.aportadoBs ?? effectiveSummary.entregadoBs,
+          effectiveSummary.aportadoUsd ?? effectiveSummary.entregadoUsd,
+          effectiveTc
+        ),
         transferidoPasivoBs: effectiveSummary.transferidoPasivoBs ?? round2(localTransferredBs),
-        transferidoPasivoUsd: effectiveSummary.transferidoPasivoUsd ?? round2(localTransferredUsd),
+        transferidoPasivoUsd: resolveUsdWithTc(
+          effectiveSummary.transferidoPasivoBs ?? round2(localTransferredBs),
+          effectiveSummary.transferidoPasivoUsd ?? round2(localTransferredUsd),
+          effectiveTc
+        ),
+        quedaPorEntregarUsd: resolveUsdWithTc(
+          effectiveSummary.quedaPorEntregarBs ?? effectiveSummary.pendienteBs,
+          effectiveSummary.quedaPorEntregarUsd ?? effectiveSummary.pendienteUsd,
+          effectiveTc
+        ),
+        pendienteUsd: resolveUsdWithTc(
+          effectiveSummary.pendienteBs ?? effectiveSummary.quedaPorEntregarBs,
+          effectiveSummary.pendienteUsd ?? effectiveSummary.quedaPorEntregarUsd,
+          effectiveTc
+        ),
+        calculadoHistoricoUsd: resolveUsdWithTc(
+          effectiveSummary.calculadoHistoricoBs,
+          effectiveSummary.calculadoHistoricoUsd,
+          effectiveTc
+        ),
+        reconocidoHistoricoUsd: resolveUsdWithTc(
+          effectiveSummary.reconocidoHistoricoBs,
+          effectiveSummary.reconocidoHistoricoUsd,
+          effectiveTc
+        ),
+        diferenciaRedondeoUsd: resolveUsdWithTc(
+          effectiveSummary.diferenciaRedondeoBs,
+          effectiveSummary.diferenciaRedondeoUsd,
+          effectiveTc
+        ),
+        pagadoEfectivoUsd: resolveUsdWithTc(
+          effectiveSummary.pagadoEfectivoBs,
+          effectiveSummary.pagadoEfectivoUsd,
+          effectiveTc
+        ),
         pagosAnterioresBs: effectiveSummary.pagosAnterioresBs ?? round2(localPriorPaymentsBs),
-        pagosAnterioresUsd: effectiveSummary.pagosAnterioresUsd ?? round2(localPriorPaymentsUsd),
+        pagosAnterioresUsd: resolveUsdWithTc(
+          effectiveSummary.pagosAnterioresBs ?? round2(localPriorPaymentsBs),
+          effectiveSummary.pagosAnterioresUsd ?? round2(localPriorPaymentsUsd),
+          effectiveTc
+        ),
       }
     : null;
 
+  const priorObligations = obligations.filter((o) => {
+    const key = String(o.gestionId || o.id || '').toUpperCase();
+    return (
+      key === 'IGLESIA_HISTORICA' ||
+      o.anio === null ||
+      o.esHistorica === true ||
+      (typeof o.anio === 'number' && targetYear !== null && o.anio < targetYear)
+    );
+  });
+
+  const saldoHistoricoBs =
+    summary?.saldoHistoricoBs !== undefined && summary?.saldoHistoricoBs !== null
+      ? summary.saldoHistoricoBs
+      : priorObligations.length > 0
+        ? round2(priorObligations.reduce((s, o) => s + (o.pendienteBs ?? o.montoBs ?? 0), 0))
+        : null;
+
+  const saldoHistoricoUsd = resolveCardUsdByTc(
+    saldoHistoricoBs,
+    summary?.saldoHistoricoUsd ??
+      (priorObligations.length > 0
+        ? round2(priorObligations.reduce((s, o) => s + (o.pendienteUsd ?? o.montoUsd ?? 0), 0))
+        : null),
+    effectiveTc
+  );
+
+  const pendienteGestionBs = summary ? (summary.quedaPorEntregarBs ?? summary.pendienteBs ?? null) : null;
+  const pendienteGestionUsd = resolveCardUsdByTc(
+    pendienteGestionBs,
+    summary ? (summary.quedaPorEntregarUsd ?? summary.pendienteUsd ?? null) : null,
+    effectiveTc
+  );
+
+  const totalPendienteBs =
+    summary?.pendienteTotalBs !== undefined && summary?.pendienteTotalBs !== null
+      ? summary.pendienteTotalBs
+      : isHistoricalGestion
+        ? pendienteGestionBs
+        : saldoHistoricoBs !== null || pendienteGestionBs !== null
+          ? round2((saldoHistoricoBs ?? 0) + (pendienteGestionBs ?? 0))
+          : null;
+
+  const totalPendienteUsd = resolveCardUsdByTc(
+    totalPendienteBs,
+    summary?.pendienteTotalUsd ??
+      (isHistoricalGestion
+        ? pendienteGestionUsd
+        : saldoHistoricoUsd !== null || pendienteGestionUsd !== null
+          ? round2((saldoHistoricoUsd ?? 0) + (pendienteGestionUsd ?? 0))
+          : null),
+    effectiveTc
+  );
+
   const matchesAportes =
-    effectiveSummary && localRecords.length > 0
-      ? approxEqual(localAportesBs, effectiveSummary.aportadoBs)
+    effectiveSummary && targetRecords.length > 0
+      ? approxEqual(localAportesBs, effectiveSummary.entregadoBs ?? effectiveSummary.aportadoBs)
       : false;
 
   return {
     summary,
-    obligations: officialObligations,
-    records: localRecords,
+    obligations,
+    records,
     priorPaymentsBs,
     priorPaymentsUsd,
     transferredToLiabilityBs,
     transferredToLiabilityUsd,
+    saldoHistoricoBs,
+    saldoHistoricoUsd,
+    pendienteGestionBs,
+    pendienteGestionUsd,
+    totalPendienteBs,
+    totalPendienteUsd,
+    effectiveSummaryGestion: summaryTargetGestion,
+    isHistoricalGestion,
     validation: effectiveSummary
-      ? matchesAportes || (allMode && !hasUncachedRecords)
+      ? matchesAportes || Boolean(officialSummary)
         ? 'verified'
         : 'official_fallback'
       : 'pending_validation',
@@ -1994,3 +2585,218 @@ export async function readAsientoDetailLocal(asientoId: string): Promise<Asiento
     lineas,
   };
 }
+
+function resolveMovementOrigen(m: JoinedMovement): string {
+  const fromAsiento = m.asientoRaw
+    ? pickStrCI(m.asientoRaw, 'Origen', 'origen', 'Subtipo', 'subtipo')
+    : '';
+  const fromMov = pickStrCI(m.raw, 'Origen', 'origen', 'Subtipo', 'subtipo');
+  return (fromAsiento || fromMov).trim().toUpperCase();
+}
+
+function stripLeadingAccountCode(name: string, codigo?: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return '';
+  if (codigo && trimmed.startsWith(`${codigo} — `)) {
+    return trimmed.slice(codigo.length + 3).trim() || trimmed;
+  }
+  const match = trimmed.match(/^\d+(?:\.\d+)*\s*[—–-]\s*(.+)$/);
+  return match ? match[1].trim() : trimmed;
+}
+
+export async function readHistoricalMovementLocal(
+  movimientoId: string,
+  tcVigenteInput?: number | null
+): Promise<HistoricalMovementRecord | null> {
+  if (!movimientoId) return null;
+  const ds = await loadAccountingDatasetLocal();
+  if (!ds.isV2) return null;
+
+  const m = ds.movements.find(
+    (item) =>
+      item.id === movimientoId ||
+      pickStrCI(item.raw, 'ID_Movimiento', 'idMovimiento', 'movimientoId', 'id') === movimientoId
+  );
+  if (!m) return null;
+
+  if (resolveMovementOrigen(m) !== 'IMPORTACION') {
+    return null;
+  }
+
+  const [rawAsientos, rawConcDetalles, rawIglesia] = await Promise.all([
+    readSyncEntityRecords('asientos'),
+    readSyncEntityRecords('conciliacionDetalle'),
+    readSyncEntityRecords('iglesia'),
+  ]);
+
+  const asientoRec = rawAsientos.find((rec) => {
+    const ref = pickStrCI(rec.datos, 'ID_Asiento', 'idAsiento', 'asientoId', 'id');
+    return rec.id === m.asientoId || (ref && ref === m.asientoId);
+  });
+  const asientoDatos = asientoRec?.datos || m.asientoRaw || {};
+  const rawVersion =
+    pickNumCI(asientoDatos, 'Version', 'version') ??
+    pickStrCI(asientoDatos, 'Version', 'version') ??
+    asientoRec?.version ??
+    1;
+  const asientoVersion: string | number =
+    typeof rawVersion === 'number'
+      ? rawVersion
+      : /^\d+$/.test(String(rawVersion).trim())
+        ? Number(String(rawVersion).trim())
+        : String(rawVersion).trim() || 1;
+
+  const movFechaContable = pickDateIsoCI(
+    m.raw,
+    'Fecha_Contable',
+    'fechaContable',
+    'fecha_contable',
+    'Fecha Contable'
+  );
+  const fecha = movFechaContable || m.fecha || '';
+
+  const rawAccountName = pickStrCI(
+    m.raw,
+    'Nombre_ES',
+    'nombreEs',
+    'Nombre_Cuenta',
+    'nombreCuenta',
+    'cuentaNombre',
+    'Nombre',
+    'nombre',
+    'Cuenta',
+    'cuenta',
+    'Detalle',
+    'detalle'
+  );
+  const cuentaNombre =
+    m.cuenta?.nombre || stripLeadingAccountCode(rawAccountName, m.cuenta?.codigo) || '—';
+
+  const rawMon = pickStrCI(
+    m.raw,
+    'Moneda_Original',
+    'monedaOriginal',
+    'moneda_original',
+    'Moneda',
+    'moneda'
+  ).toUpperCase();
+  const monedaOriginal: CurrencyCode =
+    rawMon === 'USD' || rawMon === 'US$'
+      ? 'USD'
+      : rawMon === 'BS'
+        ? 'Bs'
+        : m.cuenta?.isUsd
+          ? 'USD'
+          : 'Bs';
+
+  const debeOriginal =
+    pickNumCI(m.raw, 'Debe_Original', 'debeOriginal', 'debe_original') ??
+    (monedaOriginal === 'USD' ? m.debeUsd : m.debeBs);
+  const haberOriginal =
+    pickNumCI(m.raw, 'Haber_Original', 'haberOriginal', 'haber_original') ??
+    (monedaOriginal === 'USD' ? m.haberUsd : m.haberBs);
+
+  const tcHistorico =
+    pickNumCI(
+      m.raw,
+      'TC_Aplicado',
+      'tcAplicado',
+      'tc_aplicado',
+      'TC_Historico',
+      'tcHistorico',
+      'TC',
+      'tc',
+      'Tipo_Cambio',
+      'tipoCambio'
+    ) ??
+    (m.asientoRaw
+      ? pickNumCI(m.asientoRaw, 'TC_Aplicado', 'tcAplicado', 'tc_aplicado', 'TC', 'tc', 'Tipo_Cambio', 'tipoCambio')
+      : null) ??
+    m.tc;
+
+  const glosa1 =
+    pickStrCI(m.raw, 'Glosa_1', 'glosa_1', 'glosa1', 'Glosa', 'glosa') ||
+    (m.asientoRaw
+      ? pickStrCI(m.asientoRaw, 'Glosa_1', 'glosa_1', 'glosa1', 'Glosa', 'glosa', 'Descripcion', 'descripcion')
+      : '') ||
+    m.glosa1;
+  const glosa2 =
+    pickStrCI(m.raw, 'Glosa_2', 'glosa_2', 'glosa2') ||
+    (m.asientoRaw ? pickStrCI(m.asientoRaw, 'Glosa_2', 'glosa_2', 'glosa2', 'Referencia', 'referencia') : '') ||
+    m.glosa2;
+
+  const tcVigente =
+    typeof tcVigenteInput === 'number' && Number.isFinite(tcVigenteInput) && tcVigenteInput > 0
+      ? tcVigenteInput
+      : ds.latestTc;
+  const hasTcVigente = typeof tcVigente === 'number' && Number.isFinite(tcVigente) && tcVigente > 0;
+
+  const gestionObj = m.gestion ? ds.gestionesById.get(m.gestion) : undefined;
+  const gestionCerrada = Boolean(gestionObj?.cerrada);
+  const yearFallback = (m.gestion || gestionObj?.nombre || fecha).match(/\b(20\d{2}|19\d{2})\b/)?.[1];
+  const gestionFechaInicio =
+    (gestionObj?.fechaInicio ? gestionObj.fechaInicio.slice(0, 10) : '') ||
+    (yearFallback ? `${yearFallback}-01-01` : '');
+  const gestionFechaFin =
+    (gestionObj?.fechaFin ? gestionObj.fechaFin.slice(0, 10) : '') ||
+    (yearFallback ? `${yearFallback}-12-31` : '');
+
+  const conciliadoFromDetails = rawConcDetalles.some((cd) => {
+    const cDatos = cd.datos;
+    const ver = pickBoolCI(cDatos, 'verificado', 'Verificado', 'conciliado', 'Conciliado');
+    if (ver === false) return false;
+    const mRef = pickStrCI(cDatos, 'ID_Movimiento', 'idMovimiento', 'movimientoId', 'movimiento_id');
+    const aRef = pickStrCI(cDatos, 'ID_Asiento', 'idAsiento', 'asientoId', 'asiento_id');
+    return (mRef && mRef === m.id) || (!mRef && aRef && aRef === m.asientoId);
+  });
+  const conciliado =
+    pickBoolCI(m.raw, 'Conciliado', 'conciliado') === true || conciliadoFromDetails;
+
+  const vinculadoIglesiaFromRecords = rawIglesia.some((ig) => {
+    const iDatos = ig.datos;
+    const st = pickStrCI(iDatos, 'Estado', 'estado').toLowerCase();
+    if (st === 'anulado' || st === 'eliminado' || st === 'inactivo') return false;
+    const mRef = pickStrCI(iDatos, 'ID_Movimiento', 'idMovimiento', 'movimientoId', 'movimiento_id');
+    const aRef = pickStrCI(iDatos, 'ID_Asiento', 'idAsiento', 'asientoId', 'asiento_id');
+    return (mRef && mRef === m.id) || (!mRef && aRef && aRef === m.asientoId);
+  });
+  const vinculadoIglesia =
+    pickBoolCI(
+      m.raw,
+      'Vinculado_Iglesia',
+      'vinculadoIglesia',
+      'Bloqueado_Iglesia',
+      'bloqueadoIglesia'
+    ) === true ||
+    Boolean(pickStrCI(m.raw, 'ID_Iglesia', 'idIglesia', 'iglesiaId', 'Registro_Iglesia')) ||
+    vinculadoIglesiaFromRecords;
+
+  return {
+    id: m.id,
+    asientoId: m.asientoId,
+    asientoVersion,
+    origen: 'IMPORTACION',
+    fecha,
+    cuentaId: m.cuenta?.recordId || m.cuenta?.id || pickStrCI(m.raw, 'ID_Cuenta', 'idCuenta', 'cuentaId') || '',
+    cuentaNombre,
+    monedaOriginal,
+    debeOriginal,
+    haberOriginal,
+    tc: tcHistorico,
+    glosa1,
+    glosa2,
+    debeBs: m.debeBs,
+    haberBs: m.haberBs,
+    debeUsd: m.debeUsd,
+    haberUsd: m.haberUsd,
+    debeHoyBs: hasTcVigente ? round2(m.debeUsd * (tcVigente as number)) : null,
+    haberHoyBs: hasTcVigente ? round2(m.haberUsd * (tcVigente as number)) : null,
+    gestion: m.gestion || undefined,
+    gestionFechaInicio: gestionFechaInicio || undefined,
+    gestionFechaFin: gestionFechaFin || undefined,
+    gestionCerrada,
+    conciliado,
+    vinculadoIglesia,
+  };
+}
+

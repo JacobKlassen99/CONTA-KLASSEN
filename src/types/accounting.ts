@@ -200,7 +200,62 @@ export interface JournalRow {
   tc?: number | null;
   debeHoyBs?: number | null;
   haberHoyBs?: number | null;
+  origen?: string;
   [key: string]: unknown;
+}
+
+export interface HistoricalMovementRecord {
+  id: string;
+  asientoId: string;
+  asientoVersion: string | number;
+  origen: 'IMPORTACION';
+  fecha: string;
+  cuentaId: string;
+  cuentaNombre: string;
+  monedaOriginal: CurrencyCode;
+  debeOriginal: number;
+  haberOriginal: number;
+  tc: number | null;
+  glosa1: string;
+  glosa2: string;
+  debeBs: number;
+  haberBs: number;
+  debeUsd: number;
+  haberUsd: number;
+  debeHoyBs: number | null;
+  haberHoyBs: number | null;
+  gestion?: string;
+  gestionFechaInicio?: string;
+  gestionFechaFin?: string;
+  gestionCerrada?: boolean;
+  conciliado?: boolean;
+  vinculadoIglesia?: boolean;
+}
+
+export interface HistoricoPreviewSnapshot {
+  fecha?: string;
+  cuenta?: string;
+  cuentaId?: string;
+  glosa1?: string;
+  glosa2?: string;
+  monedaOriginal?: CurrencyCode | string;
+  debeOriginal?: number | null;
+  haberOriginal?: number | null;
+  debeBs?: number | null;
+  haberBs?: number | null;
+  debeUsd?: number | null;
+  haberUsd?: number | null;
+  tc?: number | null;
+}
+
+export interface HistoricoPreviewResult {
+  anterior: HistoricoPreviewSnapshot | null;
+  nuevo: HistoricoPreviewSnapshot | null;
+  diferenciaAntesBs: number;
+  diferenciaDespuesBs: number;
+  variacionBs: number;
+  requiereConfirmacion: boolean;
+  advertencias: string[];
 }
 
 export interface HierarchyNode {
@@ -247,6 +302,11 @@ export interface BalanceSheetData {
   totalPasivosUsd?: number | null;
   totalPatrimonioBs?: number | null;
   totalPatrimonioUsd?: number | null;
+  totalPasivosPatrimonioBs?: number | null;
+  totalPasivosPatrimonioUsd?: number | null;
+  diferenciaCuadreBs?: number | null;
+  diferenciaCuadreUsd?: number | null;
+  tcUtilizado?: number | null;
   [key: string]: unknown;
 }
 
@@ -262,7 +322,9 @@ export interface LedgerRow {
   debeBs?: number | null;
   haberBs?: number | null;
   saldoUsd?: number | null;
+  saldoBs?: number | null;
   saldoHoyBs?: number | null;
+  origen?: string;
   [key: string]: unknown;
 }
 
@@ -381,18 +443,43 @@ export interface SyncChangesData {
 }
 
 export interface ChurchSummaryData {
+  gestion?: string;
+  anio?: number | null;
+  esHistorica?: boolean;
+  ingresosSujetosBs?: number | null;
+  ingresosSujetosUsd?: number | null;
+  descuentosBaseBs?: number | null;
+  descuentosBaseUsd?: number | null;
   baseCalculoBs?: number | null;
   baseCalculoUsd?: number | null;
+  deboEntregarBs?: number | null;
+  deboEntregarUsd?: number | null;
   diezmoCalculadoBs?: number | null;
   diezmoCalculadoUsd?: number | null;
+  entregadoBs?: number | null;
+  entregadoUsd?: number | null;
   aportadoBs?: number | null;
   aportadoUsd?: number | null;
-  pendienteBs?: number | null;
-  pendienteUsd?: number | null;
   transferidoPasivoBs?: number | null;
   transferidoPasivoUsd?: number | null;
+  quedaPorEntregarBs?: number | null;
+  quedaPorEntregarUsd?: number | null;
+  pendienteBs?: number | null;
+  pendienteUsd?: number | null;
+  calculadoHistoricoBs?: number | null;
+  calculadoHistoricoUsd?: number | null;
+  reconocidoHistoricoBs?: number | null;
+  reconocidoHistoricoUsd?: number | null;
+  diferenciaRedondeoBs?: number | null;
+  diferenciaRedondeoUsd?: number | null;
+  pagadoEfectivoBs?: number | null;
+  pagadoEfectivoUsd?: number | null;
   pagosAnterioresBs?: number | null;
   pagosAnterioresUsd?: number | null;
+  saldoHistoricoBs?: number | null;
+  saldoHistoricoUsd?: number | null;
+  pendienteTotalBs?: number | null;
+  pendienteTotalUsd?: number | null;
   detalle?: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }
@@ -402,7 +489,14 @@ export interface ChurchRecordItem {
   gestion?: string;
   fecha?: string;
   tipo?: string;
-  categoria?: 'ingreso_sujeto' | 'aporte' | 'transferencia_pasivo' | 'pago_anterior' | 'otro';
+  categoria?:
+    | 'ingreso_sujeto'
+    | 'descuento_base'
+    | 'aporte'
+    | 'transferencia_pasivo'
+    | 'pago_anterior'
+    | 'reconocimiento_historico'
+    | 'otro';
   concepto?: string;
   glosa?: string;
   montoBs?: number | null;
@@ -411,6 +505,7 @@ export interface ChurchRecordItem {
   baseUsd?: number | null;
   estado?: string;
   gestionOrigen?: string;
+  obligacionId?: string;
   esPagoAnterior?: boolean;
   esTransferenciaPasivo?: boolean;
   [key: string]: unknown;
@@ -418,10 +513,20 @@ export interface ChurchRecordItem {
 
 export interface ChurchObligationItem {
   id: string;
-  gestion?: string;
+  gestionId?: string;
+  anio?: number | null;
+  nombre?: string;
+  gestion?: string | null;
   concepto?: string;
   periodo?: string;
   fecha?: string;
+  esHistorica?: boolean;
+  calculadoBs?: number | null;
+  calculadoUsd?: number | null;
+  reconocidoBs?: number | null;
+  reconocidoUsd?: number | null;
+  diferenciaRedondeoBs?: number | null;
+  diferenciaRedondeoUsd?: number | null;
   montoBs?: number | null;
   montoUsd?: number | null;
   pagadoBs?: number | null;

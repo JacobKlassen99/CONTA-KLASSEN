@@ -13,6 +13,7 @@ export interface AccountComboboxProps {
   disabled?: boolean;
   compact?: boolean;
   prioritizeDisponibilidad?: boolean;
+  hideCode?: boolean;
   onEnterMoveNext?: () => void;
   inputRef?: React.Ref<HTMLInputElement>;
 }
@@ -26,6 +27,7 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
   disabled = false,
   compact = false,
   prioritizeDisponibilidad = false,
+  hideCode = false,
   onEnterMoveNext,
   inputRef,
 }) => {
@@ -100,7 +102,9 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
   };
 
   const displayLabel = selectedAccount
-    ? `${selectedAccount.codigo} — ${getAccountDisplayName(selectedAccount, lang)}`
+    ? hideCode
+      ? getAccountDisplayName(selectedAccount, lang)
+      : `${selectedAccount.codigo} — ${getAccountDisplayName(selectedAccount, lang)}`
     : '';
 
   const favoritesCount = useMemo(
@@ -180,7 +184,7 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
                 setQuery('');
                 localInputRef.current?.focus();
               }}
-              aria-label={t.auth.clear}
+              aria-label={t.diario.limpiar}
               className="h-5 w-5 rounded flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
             >
               <X className="h-3 w-3" />
@@ -251,9 +255,11 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
                       {acc.favorito && (
                         <Star className="h-3 w-3 text-amber-500 fill-amber-400 shrink-0" />
                       )}
-                      <span className="font-mono text-[11px] text-slate-500 shrink-0">
-                        {acc.codigo}
-                      </span>
+                      {!hideCode && (
+                        <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                          {acc.codigo}
+                        </span>
+                      )}
                       <span className="truncate font-medium text-slate-900">
                         {getAccountDisplayName(acc, lang)}
                       </span>

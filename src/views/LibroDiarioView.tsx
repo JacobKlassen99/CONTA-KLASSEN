@@ -85,29 +85,49 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
   const localVersion = useLocalDataVersion();
 
   const [rows, setRows] = useState<JournalRow[]>([]);
-  const [selectedAsientoId, setSelectedAsientoId] = useState<string | null>(null);
+  const [selectedRow, setSelectedRow] = useState<{
+    movimientoId?: string;
+    asientoId: string;
+    origen?: string;
+  } | null>(null);
   const savedScrollRef = useRef<{ winY: number; tableLeft: number }>({ winY: 0, tableLeft: 0 });
+  const pendingScrollRestoreRef = useRef(false);
+  const mutatedDuringModalRef = useRef(false);
   const tableScrollRef = useRef<HTMLDivElement>(null);
 
   const openAsientoModal = (row: JournalRow) => {
-    const id = row.asientoId || row.id;
-    if (!id) return;
+    const asientoId = row.asientoId || row.id;
+    if (!asientoId) return;
     savedScrollRef.current = {
       winY: window.scrollY,
       tableLeft: tableScrollRef.current?.scrollLeft ?? 0,
     };
-    setSelectedAsientoId(String(id));
+    mutatedDuringModalRef.current = false;
+    setSelectedRow({
+      movimientoId: row.id ? String(row.id) : undefined,
+      asientoId: String(asientoId),
+      origen: typeof row.origen === 'string' ? row.origen : undefined,
+    });
+  };
+
+  const restoreSavedScroll = () => {
+    window.scrollTo({ top: savedScrollRef.current.winY });
+    if (tableScrollRef.current) {
+      tableScrollRef.current.scrollLeft = savedScrollRef.current.tableLeft;
+    }
   };
 
   const closeAsientoModal = () => {
-    setSelectedAsientoId(null);
-    requestAnimationFrame(() => {
-      window.scrollTo({ top: savedScrollRef.current.winY });
-      if (tableScrollRef.current) {
-        tableScrollRef.current.scrollLeft = savedScrollRef.current.tableLeft;
-      }
-    });
+    setSelectedRow(null);
+    pendingScrollRestoreRef.current = mutatedDuringModalRef.current;
+    requestAnimationFrame(restoreSavedScroll);
   };
+
+  useEffect(() => {
+    if (!pendingScrollRestoreRef.current || selectedRow) return;
+    pendingScrollRestoreRef.current = false;
+    requestAnimationFrame(restoreSavedScroll);
+  }, [rows, selectedRow]);
 
   // Filters hidden by default until user presses "Filtrar"
   const [showFilters, setShowFilters] = useState(false);
@@ -604,12 +624,17 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
         </div>
       </div>
 
-      {selectedAsientoId && (
+      {selectedRow && (
         <AsientoDetailModal
-          asientoId={selectedAsientoId}
+          asientoId={selectedRow.asientoId}
+          movimientoId={selectedRow.movimientoId}
+          origen={selectedRow.origen}
           gestion={selectedGestion}
           accounts={accounts}
           defaultTc={defaultTc}
+          onChanged={() => {
+            mutatedDuringModalRef.current = true;
+          }}
           onClose={closeAsientoModal}
         />
       )}

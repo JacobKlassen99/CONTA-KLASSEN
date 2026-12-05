@@ -9,6 +9,7 @@ import {
   type SyncManifestData,
   type SyncRawRecord,
 } from '../types/accounting';
+import { isAllGestiones } from '../utils/format';
 import {
   normalizeBalanceSheet,
   normalizeChurchObligations,
@@ -25,6 +26,8 @@ import {
   countLocalSyncEntities,
   ensureLocalNormalizationUpToDate,
   getVaultStatus,
+  GLOBAL_IGLESIA_GESTION,
+  invalidateCachedReportsLocal,
   isVaultUnlocked,
   listKnownVersionsForEntity,
   readActiveGestionLocal,
@@ -89,8 +92,8 @@ let state: SyncStatusSnapshot = {
 
 const statusListeners = new Set<(next: SyncStatusSnapshot) => void>();
 let activeSyncPromise: Promise<SyncRunResult> | null = null;
+let queuedMutationSyncPromise: Promise<SyncRunResult> | null = null;
 let pendingAuthPromise: Promise<unknown> | null = null;
-let pendingMutationResync = false;
 let consecutiveErrors = 0;
 let backoffTimerId: ReturnType<typeof setTimeout> | null = null;
 
@@ -420,15 +423,15 @@ export async function refreshOfficialReportsForGestion(gestion: string): Promise
     backendService.reportesComprobacion({ gestion }).catch(() => null),
     backendService.reportesMensuales({ gestion }).catch(() => null),
     backendService.iglesiaSummary({ gestion }).catch(() => null),
-    backendService.iglesiaObligations({ gestion }).catch(() => null),
+    backendService.iglesiaObligations({}).catch(() => null),
   ]);
 
   const normRes = resRes?.ok ? normalizeIncomeStatement(resRes.data) : null;
   const normBal = balRes?.ok ? normalizeBalanceSheet(balRes.data) : null;
   const normComp = compRes?.ok ? normalizeTrialBalance(compRes.data) : null;
   const normMens = mensRes?.ok ? normalizeMonthlyResults(mensRes.data) : null;
-  const normIglSum = iglSumRes?.ok ? normalizeChurchSummary(iglSumRes.data) : null;
-  const normIglObl = iglOblRes?.ok ? normalizeChurchObligations(iglOblRes.data, gestion) : undefined;
+  const normIglSum = iglSumRes?.ok ? normalizeChurchSummary(iglSumRes.data, gestion) : null;
+  const normIglObl = iglOblRes?.ok ? normalizeChurchObligations(iglOblRes.data) : undefined;
 
   const resumen =
     normRes || normBal
@@ -454,6 +457,35 @@ export async function refreshOfficialReportsForGestion(gestion: string): Promise
     iglesiaSummary: normIglSum,
     iglesiaObligations: normIglObl,
   }).catch(() => {});
+}
+
+/**
+ * Fetches official church summary (for a single target gestion) and global church obligations.
+ */
+export async function refreshChurchModuleOfficial(gestion?: string): Promise<void> {
+  if (!isVaultUnlocked() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return;
+  }
+  const targetGestion =
+    gestion && !isAllGestiones(gestion) ? gestion : await readActiveGestionLocal();
+
+  const [iglSumRes, iglOblRes] = await Promise.all([
+    targetGestion
+      ? backendService.iglesiaSummary({ gestion: targetGestion }).catch(() => null)
+      : Promise.resolve(null),
+    backendService.iglesiaObligations({}).catch(() => null),
+  ]);
+
+  const normIglSum = iglSumRes?.ok ? normalizeChurchSummary(iglSumRes.data, targetGestion) : null;
+  const normIglObl = iglOblRes?.ok ? normalizeChurchObligations(iglOblRes.data) : undefined;
+
+  if (normIglSum || normIglObl !== undefined) {
+    await saveOfficialReportsBatch({
+      gestion: targetGestion || GLOBAL_IGLESIA_GESTION,
+      iglesiaSummary: normIglSum,
+      iglesiaObligations: normIglObl,
+    }).catch(() => {});
+  }
 }
 
 async function performSyncPass(isFirstDownloadUi: boolean): Promise<SyncRunResult> {
@@ -709,6 +741,7 @@ async function performSyncPass(isFirstDownloadUi: boolean): Promise<SyncRunResul
           ['asientos', 'movimientos', 'cuentas', 'gestiones', 'tiposCambio', 'iglesia'].includes(p.entidad)
         );
         if (accountingTouched) {
+          await invalidateCachedReportsLocal();
           const activeG = await readActiveGestionLocal();
           if (activeG) {
             void refreshOfficialReportsForGestion(activeG);
@@ -761,20 +794,25 @@ export async function triggerSync(options?: {
     clearBackoffTimer();
   }
 
-  // Deduplicate simultaneous sync requests
+  // Deduplicate simultaneous sync requests, but guarantee post-mutation callers await a fresh sync pass
   if (activeSyncPromise) {
     if (options?.reason === 'mutation') {
-      pendingMutationResync = true;
+      if (!queuedMutationSyncPromise) {
+        const inFlight = activeSyncPromise;
+        queuedMutationSyncPromise = inFlight
+          .catch(() => ({ ok: false }))
+          .then(() => {
+            queuedMutationSyncPromise = null;
+            return triggerSync({ reason: 'mutation' });
+          });
+      }
+      return queuedMutationSyncPromise;
     }
     return activeSyncPromise;
   }
 
   const run = performSyncPass(Boolean(options?.isFirstDownload)).finally(() => {
     activeSyncPromise = null;
-    if (pendingMutationResync && isVaultUnlocked() && navigator.onLine) {
-      pendingMutationResync = false;
-      void triggerSync({ reason: 'mutation' });
-    }
   });
 
   activeSyncPromise = run;
@@ -828,6 +866,15 @@ export async function previewAsiento(payload: Record<string, unknown>) {
   return backendService.contabilidadPreview(payload);
 }
 
+export async function previewHistorico(payload: {
+  id: string;
+  version: string | number;
+  changes?: Record<string, unknown>;
+  eliminar?: boolean;
+}) {
+  return backendService.historicoPreview(payload);
+}
+
 /**
  * Standard Server-Confirmed Mutation Pipeline:
  * 1. Requires online connection.
@@ -870,27 +917,80 @@ export async function executeConfirmedMutation<T>(params: {
   return response;
 }
 
+const invalidateReportsAfterWrite = async () => {
+  await invalidateCachedReportsLocal();
+};
+
 export const confirmedMutations = {
   contabilidadCreate: (payload: Record<string, unknown>) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.contabilidadCreate(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.contabilidadCreate(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
   contabilidadUpdate: (payload: Record<string, unknown>) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.contabilidadUpdate(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.contabilidadUpdate(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
   contabilidadDelete: (payload: Record<string, unknown>) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.contabilidadDelete(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.contabilidadDelete(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
   contabilidadDuplicate: (payload: Record<string, unknown>) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.contabilidadDuplicate(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.contabilidadDuplicate(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
+  historicoUpdate: (payload: {
+    id: string;
+    version: string | number;
+    requestId: string;
+    confirmarDescuadre: boolean;
+    changes: Record<string, unknown>;
+  }) =>
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.historicoUpdate(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
+  historicoDelete: (payload: {
+    id: string;
+    version: string | number;
+    requestId: string;
+    confirmarDescuadre: boolean;
+  }) =>
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.historicoDelete(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
   cuentasCreate: (payload: Record<string, unknown>) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.cuentasCreate(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.cuentasCreate(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
   cuentasUpdate: (payload: { id: string; changes: Record<string, unknown> }) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.cuentasUpdate(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.cuentasUpdate(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
   cuentasDelete: (payload: { id: string }) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.cuentasDelete(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.cuentasDelete(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
   cuentasFavorite: (payload: Record<string, unknown>) =>
     executeConfirmedMutation({ sendToBackend: () => backendService.cuentasFavorite(payload) }),
   cuentasReorder: (payload: Record<string, unknown>) =>
     executeConfirmedMutation({ sendToBackend: () => backendService.cuentasReorder(payload) }),
   iglesiaPay: (payload: Record<string, unknown>) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.iglesiaPay(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.iglesiaPay(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+      refreshReports: async () => {
+        const activeG = await readActiveGestionLocal();
+        await refreshChurchModuleOfficial(activeG || undefined);
+      },
+    }),
   conciliacionCreate: (payload: Record<string, unknown>) =>
     executeConfirmedMutation({ sendToBackend: () => backendService.conciliacionCreate(payload) }),
   conciliacionVerify: (payload: Record<string, unknown>) =>
@@ -904,15 +1004,24 @@ export const confirmedMutations = {
   recurrentesCreate: (payload: Record<string, unknown>) =>
     executeConfirmedMutation({ sendToBackend: () => backendService.recurrentesCreate(payload) }),
   recurrentesGenerate: (payload: Record<string, unknown> = {}) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.recurrentesGenerate(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.recurrentesGenerate(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
   recurrentesStatus: (payload: Record<string, unknown>) =>
     executeConfirmedMutation({ sendToBackend: () => backendService.recurrentesStatus(payload) }),
   pendientesUpdate: (payload: Record<string, unknown>) =>
     executeConfirmedMutation({ sendToBackend: () => backendService.pendientesUpdate(payload) }),
   pendientesConfirm: (payload: Record<string, unknown>) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.pendientesConfirm(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.pendientesConfirm(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
   pendientesConfirmAll: (payload: Record<string, unknown> = {}) =>
-    executeConfirmedMutation({ sendToBackend: () => backendService.pendientesConfirmAll(payload) }),
+    executeConfirmedMutation({
+      sendToBackend: () => backendService.pendientesConfirmAll(payload),
+      applyLocalUpdate: invalidateReportsAfterWrite,
+    }),
   pendientesSkip: (payload: Record<string, unknown>) =>
     executeConfirmedMutation({ sendToBackend: () => backendService.pendientesSkip(payload) }),
 };

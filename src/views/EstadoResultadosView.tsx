@@ -1,11 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { EmptyStateBox } from '../components/StateFeedback';
 import { useI18n } from '../i18n/I18nContext';
-import { computeEstadoResultadosLocal, type ReportValidationState } from '../local/accountingEngine';
+import {
+  computeEstadoResultadosLocal,
+  type ReportValidationState,
+  unwrapCategoryContainer,
+} from '../local/accountingEngine';
 import { useLocalDataVersion } from '../local/store';
 import type { HierarchyNode, IncomeStatementData } from '../types/accounting';
-import { formatAmount } from '../utils/format';
+import { formatAmount, isAllGestiones } from '../utils/format';
 
 interface EstadoResultadosViewProps {
   selectedGestion: string;
@@ -62,6 +66,23 @@ export const EstadoResultadosView: React.FC<EstadoResultadosViewProps> = ({
     }
     return (node.nombreEs && node.nombreEs.trim()) || node.nombre || (node.nombreDe && node.nombreDe.trim()) || '';
   };
+
+  const cleanTrees = useMemo(() => {
+    if (!data) {
+      return { ingresos: [] as HierarchyNode[], gastos: [] as HierarchyNode[] };
+    }
+    return {
+      ingresos: unwrapCategoryContainer(data.ingresos || [], ['ingreso', 'ingresos', 'ertrag', 'ertrage']),
+      gastos: unwrapCategoryContainer(data.gastos || [], [
+        'gasto',
+        'gastos',
+        'egreso',
+        'egresos',
+        'aufwand',
+        'aufwendungen',
+      ]),
+    };
+  }, [data]);
 
   const renderTreeRows = (nodes: HierarchyNode[], prefix: string, depth = 0): React.ReactNode[] => {
     const elements: React.ReactNode[] = [];
@@ -130,9 +151,11 @@ export const EstadoResultadosView: React.FC<EstadoResultadosViewProps> = ({
 
   const hasData =
     data &&
-    ((data.ingresos && data.ingresos.length > 0) ||
-      (data.gastos && data.gastos.length > 0) ||
-      data.resultadoBs !== null);
+    (cleanTrees.ingresos.length > 0 || cleanTrees.gastos.length > 0 || data.resultadoBs !== null);
+
+  const resultLabel = isAllGestiones(selectedGestion)
+    ? t.resultados.resultadoAcumulado
+    : t.resultados.resultadoFinal;
 
   return (
     <div className="max-w-4xl space-y-4">
@@ -165,9 +188,9 @@ export const EstadoResultadosView: React.FC<EstadoResultadosViewProps> = ({
                     {t.resultados.ingresos}
                   </td>
                 </tr>
-                {renderTreeRows(data?.ingresos || [], 'ing')}
+                {renderTreeRows(cleanTrees.ingresos, 'ing')}
                 <tr className="border-b border-slate-200 bg-slate-50/80 font-semibold text-slate-900">
-                  <td className="py-2 px-3">{`${t.resultados.subtotal} ${t.resultados.ingresos}`}</td>
+                  <td className="py-2 px-3">{t.resultados.totalIngresos}</td>
                   <td className="py-2 px-3 text-right font-mono tabular-nums">
                     {formatAmount(data?.totalIngresosBs, lang)}
                   </td>
@@ -181,9 +204,9 @@ export const EstadoResultadosView: React.FC<EstadoResultadosViewProps> = ({
                     {t.resultados.gastos}
                   </td>
                 </tr>
-                {renderTreeRows(data?.gastos || [], 'gas')}
+                {renderTreeRows(cleanTrees.gastos, 'gas')}
                 <tr className="border-b border-slate-200 bg-slate-50/80 font-semibold text-slate-900">
-                  <td className="py-2 px-3">{`${t.resultados.subtotal} ${t.resultados.gastos}`}</td>
+                  <td className="py-2 px-3">{t.resultados.totalGastos}</td>
                   <td className="py-2 px-3 text-right font-mono tabular-nums">
                     {formatAmount(data?.totalGastosBs, lang)}
                   </td>
@@ -193,7 +216,7 @@ export const EstadoResultadosView: React.FC<EstadoResultadosViewProps> = ({
                 </tr>
 
                 <tr className="border-t-2 border-emerald-600 bg-emerald-50/60 font-bold text-slate-900">
-                  <td className="py-2.5 px-3">{t.resultados.resultadoFinal}</td>
+                  <td className="py-2.5 px-3">{resultLabel}</td>
                   <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-900">
                     {formatAmount(data?.resultadoBs, lang)}
                   </td>

@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +36,9 @@ const ALLOWED_ACTIONS = new Set([
   'contabilidad.update',
   'contabilidad.delete',
   'contabilidad.duplicate',
+  'historico.preview',
+  'historico.update',
+  'historico.delete',
   'reportes.resultados',
   'reportes.balance',
   'reportes.mayor',
@@ -291,12 +295,16 @@ async function startServer() {
     res.status(405).json({ ok: false, error: 'Method not allowed', version: null });
   });
 
+  const httpServer = http.createServer(app);
   const isProduction = process.env.NODE_ENV === 'production';
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -314,7 +322,7 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`CONTA KLASSEN server listening on http://0.0.0.0:${port}`);
   });
 }

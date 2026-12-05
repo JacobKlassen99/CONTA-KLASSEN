@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { formatMonetaryInput, formatRateInput } from '../local/historicoHelpers';
 import { normalizePreviewResponse } from '../local/normalizers';
 import { confirmedMutations, previewAsiento } from '../local/syncEngine';
 import type {
@@ -32,11 +33,21 @@ import {
 } from '../utils/format';
 import { AccountCombobox } from './AccountCombobox';
 
+export interface DraftAsientoInput {
+  fecha?: string;
+  tc?: number | null;
+  glosa1?: string;
+  glosa2?: string;
+  draftHint?: string;
+  lineas: AsientoDetailRecord['lineas'];
+}
+
 interface MovementFormModalProps {
   mode: MovementDraftType;
   accounts: AccountItem[];
   defaultTc: number | null;
   editAsiento?: AsientoDetailRecord | null;
+  draftAsiento?: DraftAsientoInput | null;
   onClose: () => void;
   onSaved?: () => void;
 }
@@ -60,8 +71,7 @@ function round2(n: number): number {
 }
 
 function numToInputText(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val) || val === 0) return '';
-  return String(round2(val)).replace('.', ',');
+  return formatMonetaryInput(val);
 }
 
 function makeEmptyManualRow(): ManualRowState {
@@ -96,7 +106,12 @@ function detectCategory(acc: AccountItem): 'ACTIVO' | 'PASIVO' | 'PATRIMONIO' | 
   return 'OTRO';
 }
 
-function resolveInitialFormMode(mode: MovementDraftType, editAsiento?: AsientoDetailRecord | null): MovementDraftType {
+function resolveInitialFormMode(
+  mode: MovementDraftType,
+  editAsiento?: AsientoDetailRecord | null,
+  draftAsiento?: DraftAsientoInput | null
+): MovementDraftType {
+  if (draftAsiento) return 'asiento';
   if (!editAsiento) return mode;
   const tipo = String(editAsiento.tipo || '').toUpperCase();
   if (editAsiento.lineas.length !== 2) return 'asiento';
@@ -111,14 +126,15 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
   accounts,
   defaultTc,
   editAsiento,
+  draftAsiento,
   onClose,
   onSaved,
 }) => {
   const { t, lang } = useI18n();
   const isEditing = Boolean(editAsiento);
   const effectiveMode = useMemo(
-    () => resolveInitialFormMode(mode, editAsiento),
-    [mode, editAsiento]
+    () => resolveInitialFormMode(mode, editAsiento, draftAsiento),
+    [mode, editAsiento, draftAsiento]
   );
 
   // Persistent requestId per operation — preserved across retries to prevent duplicates
@@ -155,16 +171,17 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
   }, [imputableAccounts]);
 
   // Shared header fields
-  const [fecha, setFecha] = useState<string>(() => editAsiento?.fecha || todayIsoDate());
+  const [fecha, setFecha] = useState<string>(() => editAsiento?.fecha || draftAsiento?.fecha || todayIsoDate());
   const [tcText, setTcText] = useState<string>(() => {
-    const initTc = editAsiento?.tc ?? defaultTc;
-    return initTc && initTc > 0 ? String(initTc).replace('.', ',') : '';
+    const initTc = editAsiento?.tc ?? draftAsiento?.tc ?? defaultTc;
+    return formatRateInput(initTc);
   });
 
-  // Glosa 2 visibility: hidden by default, auto-shown when editing an entry that has Glosa_2
+  // Glosa 2 visibility: hidden by default, auto-shown when editing/duplicating an entry that has Glosa_2
   const [showGlosa2, setShowGlosa2] = useState<boolean>(() => {
-    if (!editAsiento) return false;
-    return editAsiento.lineas.some((l) => Boolean(l.Glosa_2 && l.Glosa_2.trim()));
+    const lines = editAsiento?.lineas || draftAsiento?.lineas;
+    if (!lines) return Boolean(draftAsiento?.glosa2 && draftAsiento.glosa2.trim());
+    return lines.some((l) => Boolean(l.Glosa_2 && l.Glosa_2.trim()));
   });
 
   // Simple forms state (Ingreso / Gasto / Traspaso)
@@ -182,17 +199,20 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
     makeEmptyManualRow(),
   ]);
 
-  // Hydrate initial values when editing an existing asiento
+  // Hydrate initial values when editing an existing asiento or preloading a draft
   useEffect(() => {
-    if (!editAsiento) return;
-    setFecha(editAsiento.fecha || todayIsoDate());
-    if (editAsiento.tc && editAsiento.tc > 0) {
-      setTcText(String(editAsiento.tc).replace('.', ','));
+    const source = editAsiento || draftAsiento;
+    if (!source) return;
+    setFecha(source.fecha || todayIsoDate());
+    if (source.tc && source.tc > 0) {
+      setTcText(formatRateInput(source.tc));
     }
-    const hasG2 = editAsiento.lineas.some((l) => Boolean(l.Glosa_2 && l.Glosa_2.trim()));
+    const hasG2 =
+      source.lineas.some((l) => Boolean(l.Glosa_2 && l.Glosa_2.trim())) ||
+      Boolean(source.glosa2 && source.glosa2.trim());
     setShowGlosa2(hasG2);
 
-    if (effectiveMode !== 'asiento' && editAsiento.lineas.length === 2) {
+    if (editAsiento && effectiveMode !== 'asiento' && editAsiento.lineas.length === 2) {
       const debeLine = editAsiento.lineas.find((l) => l.debeBs > 0 || l.Debe_Original > 0);
       const haberLine = editAsiento.lineas.find((l) => l.haberBs > 0 || l.Haber_Original > 0);
       if (debeLine && haberLine) {
@@ -215,8 +235,8 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
         setGlosa1(debeLine.Glosa_1 || haberLine.Glosa_1 || editAsiento.glosa1 || '');
         setGlosa2(debeLine.Glosa_2 || haberLine.Glosa_2 || editAsiento.glosa2 || '');
       }
-    } else if (editAsiento.lineas.length > 0) {
-      const hydrated: ManualRowState[] = editAsiento.lineas.map((l) => {
+    } else if (source.lineas.length > 0) {
+      const hydrated: ManualRowState[] = source.lineas.map((l) => {
         const isDebe = l.Debe_Original > 0 || l.debeBs > 0 || l.debeUsd > 0;
         const mon: CurrencyCode = l.Moneda_Original === 'USD' ? 'USD' : 'Bs';
         const origVal = isDebe
@@ -236,17 +256,25 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
           haberUsdText: numToInputText(l.haberUsd),
         };
       });
-      while (hydrated.length < 2) hydrated.push(makeEmptyManualRow());
+      while (hydrated.length < 2) {
+        const extra = makeEmptyManualRow();
+        if (draftAsiento && source.lineas[0]) {
+          extra.glosa1 = source.lineas[0].Glosa_1 || draftAsiento.glosa1 || '';
+          extra.glosa2 = source.lineas[0].Glosa_2 || draftAsiento.glosa2 || '';
+          extra.monedaOriginal = source.lineas[0].Moneda_Original === 'USD' ? 'USD' : 'Bs';
+        }
+        hydrated.push(extra);
+      }
       setManualRows(hydrated);
     }
-  }, [editAsiento, effectiveMode]);
+  }, [editAsiento, draftAsiento, effectiveMode]);
 
   // Keep default TC updated if loaded asynchronously on new form
   useEffect(() => {
-    if (!editAsiento && !tcText && defaultTc && defaultTc > 0) {
-      setTcText(String(defaultTc).replace('.', ','));
+    if (!editAsiento && !draftAsiento && !tcText && defaultTc && defaultTc > 0) {
+      setTcText(formatRateInput(defaultTc));
     }
-  }, [defaultTc, editAsiento, tcText]);
+  }, [defaultTc, editAsiento, draftAsiento, tcText]);
 
   // Escape to close modal
   useEffect(() => {
@@ -854,6 +882,12 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
         {/* Body */}
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
           <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3.5">
+            {!isEditing && draftAsiento?.draftHint && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs text-emerald-900">
+                {draftAsiento.draftHint}
+              </div>
+            )}
+
             {/* Shared row: Fecha + TC */}
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -1000,6 +1034,12 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                       required
                       value={importeText}
                       onChange={(e) => setImporteText(e.target.value)}
+                      onBlur={() => {
+                        const val = toNullableNumber(importeText);
+                        if (val !== null) {
+                          setImporteText(formatMonetaryInput(val));
+                        }
+                      }}
                       placeholder="0,00"
                       className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-sm font-mono font-bold tabular-nums text-right text-slate-900 focus:border-emerald-600 focus:outline-none"
                     />
