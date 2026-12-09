@@ -20,6 +20,11 @@ const ALLOWED_ACTIONS = new Set([
   'config.update',
   'gestiones.list',
   'gestiones.select',
+  'gestiones.create',
+  'gestiones.previewClose',
+  'gestiones.close',
+  'gestiones.reopen',
+  'gestiones.delete',
   'cuentas.list',
   'cuentas.get',
   'cuentas.create',
@@ -28,7 +33,12 @@ const ALLOWED_ACTIONS = new Set([
   'cuentas.favorite',
   'cuentas.reorder',
   'tc.get',
+  'tc.mode',
+  'tc.simulate',
+  'tc.apply',
   'tc.history',
+  'bcb.get',
+  'bcb.apply',
   'contabilidad.list',
   'contabilidad.get',
   'contabilidad.preview',
@@ -44,6 +54,7 @@ const ALLOWED_ACTIONS = new Set([
   'reportes.mayor',
   'reportes.comprobacion',
   'reportes.mensuales',
+  'reportes.export',
   'iglesia.summary',
   'iglesia.obligations',
   'iglesia.list',
@@ -51,12 +62,21 @@ const ALLOWED_ACTIONS = new Set([
   'conciliacion.list',
   'conciliacion.get',
   'conciliacion.create',
+  'conciliacion.update',
   'conciliacion.verify',
   'conciliacion.close',
+  'conciliacion.delete',
+  'conciliacion.reopen',
+  'backup.export',
+  'backup.create',
+  'backup.list',
+  'backup.validate',
+  'backup.restore',
   'plantillas.save',
   'plantillas.delete',
   'recurrentes.list',
   'recurrentes.create',
+  'recurrentes.update',
   'recurrentes.generate',
   'recurrentes.status',
   'pendientes.update',
@@ -70,6 +90,7 @@ const ALLOWED_ACTIONS = new Set([
 
 const COOKIE_NAME = 'ck_session';
 const UPSTREAM_TIMEOUT_MS = 25000;
+const LONG_UPSTREAM_TIMEOUT_MS = 90000;
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const cookies: Record<string, string> = {};
@@ -134,30 +155,80 @@ function extractTokenFromResponse(parsed: Record<string, unknown>): string | nul
   return null;
 }
 
+function pickFirstNonEmptyString(...values: unknown[]): string | null {
+  for (const v of values) {
+    if (typeof v === 'string' && v.trim()) {
+      return v.trim();
+    }
+  }
+  return null;
+}
+
 function normalizeUpstreamResponse(parsed: Record<string, unknown>): Record<string, unknown> {
   if (parsed.ok === true) {
     return parsed;
   }
-  const rawError = parsed.error;
-  let message = 'Error en la respuesta del backend.';
-  let code = typeof parsed.code === 'string' ? parsed.code : undefined;
 
-  if (typeof rawError === 'string' && rawError.trim()) {
-    message = rawError.trim();
-  } else if (rawError && typeof rawError === 'object') {
-    const errObj = rawError as Record<string, unknown>;
-    if (typeof errObj.message === 'string' && errObj.message.trim()) {
-      message = errObj.message.trim();
-    }
-    if (typeof errObj.code === 'string' && errObj.code.trim()) {
-      code = errObj.code.trim();
-    }
+  const rawError = parsed.error;
+  const errObj =
+    rawError && typeof rawError === 'object' && !Array.isArray(rawError)
+      ? (rawError as Record<string, unknown>)
+      : null;
+  const dataObj =
+    parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
+      ? (parsed.data as Record<string, unknown>)
+      : null;
+
+  let code =
+    pickFirstNonEmptyString(
+      errObj?.code,
+      errObj?.codigo,
+      parsed.code,
+      parsed.codigo,
+      dataObj?.code,
+      dataObj?.codigo
+    ) ?? undefined;
+
+  const primaryMessage = pickFirstNonEmptyString(
+    typeof rawError === 'string' ? rawError : null,
+    errObj?.message,
+    errObj?.mensaje,
+    errObj?.error,
+    errObj?.descripcion,
+    errObj?.motivo,
+    parsed.mensaje,
+    parsed.message,
+    parsed.motivo,
+    dataObj?.error,
+    dataObj?.mensaje,
+    dataObj?.message
+  );
+
+  const detailText = pickFirstNonEmptyString(
+    errObj?.detalle,
+    errObj?.details,
+    errObj?.detail,
+    errObj?.cause,
+    parsed.detalle,
+    parsed.details,
+    parsed.detail,
+    parsed.cause,
+    dataObj?.detalle,
+    dataObj?.details,
+    dataObj?.detail
+  );
+
+  let message = primaryMessage || detailText || 'Error en la respuesta del backend.';
+  if (primaryMessage && detailText && !primaryMessage.toLowerCase().includes(detailText.toLowerCase())) {
+    message = `${primaryMessage} (${detailText})`;
   }
 
   return {
     ok: false,
     error: message,
     ...(code ? { code } : {}),
+    ...(detailText ? { details: detailText } : {}),
+    ...(dataObj ? { data: dataObj } : {}),
     version: typeof parsed.version === 'string' ? parsed.version : null,
   };
 }
@@ -165,7 +236,7 @@ function normalizeUpstreamResponse(parsed: Record<string, unknown>): Record<stri
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '15mb' }));
 
   app.post('/api/backend', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -228,9 +299,44 @@ async function startServer() {
         : cookies[COOKIE_NAME] || null;
 
     const payload =
-      body.payload !== undefined && body.payload !== null && typeof body.payload === 'object'
-        ? body.payload
+      body.payload !== undefined && body.payload !== null && typeof body.payload === 'object' && !Array.isArray(body.payload)
+        ? (body.payload as Record<string, unknown>)
         : {};
+
+    if (action === 'gestiones.create') {
+      const rawAnio = payload.anio;
+      const anioNum =
+        typeof rawAnio === 'number'
+          ? rawAnio
+          : typeof rawAnio === 'string' && /^\d{4}$/.test(rawAnio.trim())
+            ? Number(rawAnio.trim())
+            : NaN;
+      if (!Number.isInteger(anioNum) || anioNum < 1900 || anioNum > 2100) {
+        res.status(400).json({
+          ok: false,
+          error: 'Anio invalido.',
+          code: 'INVALID_YEAR',
+          version: null,
+        });
+        return;
+      }
+      payload.anio = anioNum;
+    }
+
+    if (action === 'gestiones.delete') {
+      const targetId = pickFirstNonEmptyString(payload.gestionId, payload.id, payload.gestion);
+      const confirmed =
+        payload.confirmar === true || payload.confirmado === true || payload.confirm === true;
+      if (!targetId || !confirmed) {
+        res.status(400).json({
+          ok: false,
+          error: 'Se requiere identificar la gestión y confirmar explícitamente la eliminación.',
+          code: 'INVALID_DELETE_PAYLOAD',
+          version: null,
+        });
+        return;
+      }
+    }
 
     try {
       const upstreamResponse = await fetch(gasUrl, {
@@ -246,7 +352,18 @@ async function startServer() {
           token: incomingToken,
         }),
         redirect: 'follow',
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        signal: AbortSignal.timeout(
+          action.startsWith('backup.') ||
+            action === 'gestiones.create' ||
+            action === 'gestiones.previewClose' ||
+            action === 'gestiones.close' ||
+            action === 'gestiones.reopen' ||
+            action === 'gestiones.delete' ||
+            action === 'iglesia.summary' ||
+            action === 'iglesia.obligations'
+            ? LONG_UPSTREAM_TIMEOUT_MS
+            : UPSTREAM_TIMEOUT_MS
+        ),
       });
 
       const rawText = await upstreamResponse.text();

@@ -1,12 +1,18 @@
 import type {
   AccountItem,
   BackendResponse,
+  BackupDriveItem,
+  BackupExportPayload,
+  BackupRestoreResult,
+  BackupValidateResult,
   BalanceSheetData,
+  BcbQuoteInfo,
   BootstrapData,
   ChurchObligationItem,
   ChurchRecordItem,
   ChurchSummaryData,
   ConciliacionItem,
+  ConfirmAllResponseData,
   ExchangeRateInfo,
   GestionItem,
   IncomeStatementData,
@@ -15,12 +21,17 @@ import type {
   MonthlyResultsData,
   PendingRecurrentItem,
   PlantillaItem,
+  RecurrenteScheduleItem,
   SyncChangesData,
   SyncEntityName,
   SyncManifestData,
   SyncSnapshotData,
+  TcApplyResult,
+  TcMode,
+  TcSimulationResult,
   TrialBalanceData,
 } from '../types/accounting';
+import { isAllGestiones } from '../utils/format';
 
 export type BackendAction =
   | 'health'
@@ -34,6 +45,11 @@ export type BackendAction =
   | 'config.update'
   | 'gestiones.list'
   | 'gestiones.select'
+  | 'gestiones.create'
+  | 'gestiones.previewClose'
+  | 'gestiones.close'
+  | 'gestiones.reopen'
+  | 'gestiones.delete'
   | 'cuentas.list'
   | 'cuentas.get'
   | 'cuentas.create'
@@ -42,7 +58,12 @@ export type BackendAction =
   | 'cuentas.favorite'
   | 'cuentas.reorder'
   | 'tc.get'
+  | 'tc.mode'
+  | 'tc.simulate'
+  | 'tc.apply'
   | 'tc.history'
+  | 'bcb.get'
+  | 'bcb.apply'
   | 'contabilidad.list'
   | 'contabilidad.get'
   | 'contabilidad.preview'
@@ -58,6 +79,7 @@ export type BackendAction =
   | 'reportes.mayor'
   | 'reportes.comprobacion'
   | 'reportes.mensuales'
+  | 'reportes.export'
   | 'iglesia.summary'
   | 'iglesia.obligations'
   | 'iglesia.list'
@@ -65,12 +87,21 @@ export type BackendAction =
   | 'conciliacion.list'
   | 'conciliacion.get'
   | 'conciliacion.create'
+  | 'conciliacion.update'
   | 'conciliacion.verify'
   | 'conciliacion.close'
+  | 'conciliacion.delete'
+  | 'conciliacion.reopen'
+  | 'backup.export'
+  | 'backup.create'
+  | 'backup.list'
+  | 'backup.validate'
+  | 'backup.restore'
   | 'plantillas.save'
   | 'plantillas.delete'
   | 'recurrentes.list'
   | 'recurrentes.create'
+  | 'recurrentes.update'
   | 'recurrentes.generate'
   | 'recurrentes.status'
   | 'pendientes.update'
@@ -121,6 +152,15 @@ function extractToken(response: BackendResponse<unknown>): string | null {
   return null;
 }
 
+function pickFirstString(...values: unknown[]): string | null {
+  for (const v of values) {
+    if (typeof v === 'string' && v.trim()) {
+      return v.trim();
+    }
+  }
+  return null;
+}
+
 function normalizeClientResponse<T>(raw: Record<string, unknown>): BackendResponse<T> {
   if (raw.ok === true) {
     return {
@@ -131,25 +171,66 @@ function normalizeClientResponse<T>(raw: Record<string, unknown>): BackendRespon
     };
   }
 
-  let message = 'Error al comunicarse con el backend.';
-  let code = typeof raw.code === 'string' ? raw.code : undefined;
+  const errObj =
+    raw.error && typeof raw.error === 'object' && !Array.isArray(raw.error)
+      ? (raw.error as Record<string, unknown>)
+      : null;
+  const dataObj =
+    raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)
+      ? (raw.data as Record<string, unknown>)
+      : null;
 
-  if (typeof raw.error === 'string' && raw.error.trim()) {
-    message = raw.error.trim();
-  } else if (raw.error && typeof raw.error === 'object') {
-    const errObj = raw.error as Record<string, unknown>;
-    if (typeof errObj.message === 'string' && errObj.message.trim()) {
-      message = errObj.message.trim();
-    }
-    if (typeof errObj.code === 'string' && errObj.code.trim()) {
-      code = errObj.code.trim();
-    }
+  const code =
+    pickFirstString(
+      errObj?.code,
+      errObj?.codigo,
+      raw.code,
+      raw.codigo,
+      dataObj?.code,
+      dataObj?.codigo
+    ) ?? undefined;
+
+  const primaryMessage = pickFirstString(
+    typeof raw.error === 'string' ? raw.error : null,
+    errObj?.message,
+    errObj?.mensaje,
+    errObj?.error,
+    errObj?.descripcion,
+    errObj?.motivo,
+    raw.mensaje,
+    raw.message,
+    raw.motivo,
+    dataObj?.error,
+    dataObj?.mensaje,
+    dataObj?.message
+  );
+
+  const details =
+    pickFirstString(
+      errObj?.detalle,
+      errObj?.details,
+      errObj?.detail,
+      errObj?.cause,
+      raw.detalle,
+      raw.details,
+      raw.detail,
+      raw.cause,
+      dataObj?.detalle,
+      dataObj?.details,
+      dataObj?.detail
+    ) ?? undefined;
+
+  let message = primaryMessage || details || 'Error al comunicarse con el backend.';
+  if (primaryMessage && details && !primaryMessage.toLowerCase().includes(details.toLowerCase())) {
+    message = `${primaryMessage} (${details})`;
   }
 
   return {
     ok: false,
     error: message,
     code,
+    ...(details ? { details } : {}),
+    ...(dataObj ? { data: dataObj } : {}),
     version: typeof raw.version === 'string' ? raw.version : null,
   };
 }
@@ -163,12 +244,107 @@ const SESSION_EXPIRED_CODES = new Set([
   'AUTH_REQUIRED',
 ]);
 
+const DEFAULT_CLIENT_TIMEOUT_MS = 35_000;
+const LONG_CLIENT_TIMEOUT_MS = 95_000;
+
+function isLongTimeoutAction(action: BackendAction): boolean {
+  return (
+    action.startsWith('backup.') ||
+    action === 'gestiones.create' ||
+    action === 'gestiones.previewClose' ||
+    action === 'gestiones.close' ||
+    action === 'gestiones.reopen' ||
+    action === 'gestiones.delete' ||
+    action === 'iglesia.summary' ||
+    action === 'iglesia.obligations'
+  );
+}
+
+const DEDUPLICATED_READ_ACTIONS = new Set<BackendAction>([
+  'sync.manifest',
+  'reportes.resultados',
+  'reportes.balance',
+  'reportes.comprobacion',
+  'reportes.mensuales',
+  'reportes.mayor',
+  'iglesia.summary',
+  'iglesia.obligations',
+  'iglesia.list',
+  'gestiones.list',
+  'tc.get',
+  'tc.history',
+  'bcb.get',
+  'conciliacion.list',
+  'conciliacion.get',
+  'recurrentes.list',
+  'cuentas.list',
+  'cuentas.get',
+  'config.get',
+]);
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'undefined';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringify(item)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys
+    .filter((k) => obj[k] !== undefined)
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
+    .join(',')}}`;
+}
+
+const inFlightReadRequests = new Map<string, Promise<BackendResponse<unknown>>>();
+
 export async function callBackend<T = unknown>(
   action: BackendAction,
   payload: Record<string, unknown> = {},
-  options?: { signal?: AbortSignal; tokenOverride?: string | null }
+  options?: { signal?: AbortSignal; tokenOverride?: string | null; timeoutMs?: number }
 ): Promise<BackendResponse<T>> {
   const tokenToUse = options?.tokenOverride !== undefined ? options.tokenOverride : memoryToken;
+  const canDeduplicate = !options?.signal && DEDUPLICATED_READ_ACTIONS.has(action);
+  const dedupKey = canDeduplicate
+    ? `${action}::${tokenToUse ?? ''}::${stableStringify(payload)}`
+    : '';
+
+  if (canDeduplicate) {
+    const existing = inFlightReadRequests.get(dedupKey);
+    if (existing) {
+      return existing as Promise<BackendResponse<T>>;
+    }
+  }
+
+  const executeCall = async (): Promise<BackendResponse<T>> => {
+    const timeoutMs =
+      typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+        ? options.timeoutMs
+        : isLongTimeoutAction(action)
+          ? LONG_CLIENT_TIMEOUT_MS
+          : DEFAULT_CLIENT_TIMEOUT_MS;
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timerId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    const onExternalAbort = () => controller.abort();
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        clearTimeout(timerId);
+        return {
+          ok: false,
+          error: 'Solicitud cancelada.',
+          code: 'ABORTED',
+          version: null,
+        };
+      }
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
 
   try {
     const res = await fetch(BACKEND_ENDPOINT, {
@@ -179,7 +355,7 @@ export async function callBackend<T = unknown>(
       },
       credentials: 'same-origin',
       cache: 'no-store',
-      signal: options?.signal,
+      signal: controller.signal,
       body: JSON.stringify({
         action,
         payload,
@@ -191,8 +367,11 @@ export async function callBackend<T = unknown>(
     if (!contentType.includes('application/json')) {
       return {
         ok: false,
-        error: 'El servidor proxy devolvió una respuesta inesperada.',
-        code: 'INVALID_PROXY_RESPONSE',
+        error:
+          res.status === 504
+            ? 'El servidor tardó demasiado en responder. Verifique el estado real antes de reintentar.'
+            : 'El servidor proxy devolvió una respuesta inesperada.',
+        code: res.status === 504 ? 'UPSTREAM_TIMEOUT' : 'INVALID_PROXY_RESPONSE',
         version: null,
       };
     }
@@ -220,7 +399,17 @@ export async function callBackend<T = unknown>(
 
     return parsed;
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    const errName =
+      err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+    if (timedOut || errName === 'TimeoutError') {
+      return {
+        ok: false,
+        error: 'El backend de Google Apps Script tardó demasiado en responder. Verificando estado real...',
+        code: 'UPSTREAM_TIMEOUT',
+        version: null,
+      };
+    }
+    if (errName === 'AbortError' || options?.signal?.aborted) {
       return {
         ok: false,
         error: 'Solicitud cancelada.',
@@ -234,7 +423,25 @@ export async function callBackend<T = unknown>(
       code: 'NETWORK_ERROR',
       version: null,
     };
+    } finally {
+      clearTimeout(timerId);
+      if (options?.signal) {
+        options.signal.removeEventListener('abort', onExternalAbort);
+      }
+    }
+  };
+
+  if (!canDeduplicate) {
+    return executeCall();
   }
+
+  const promise = executeCall().finally(() => {
+    if (inFlightReadRequests.get(dedupKey) === promise) {
+      inFlightReadRequests.delete(dedupKey);
+    }
+  });
+  inFlightReadRequests.set(dedupKey, promise as Promise<BackendResponse<unknown>>);
+  return promise;
 }
 
 export const backendService = {
@@ -256,7 +463,77 @@ export const backendService = {
 
   // Gestiones, cuentas y tipo de cambio
   gestionesList: () => callBackend<GestionItem[] | { gestiones?: GestionItem[] }>('gestiones.list'),
-  gestionesSelect: (gestion: string) => callBackend<Record<string, unknown>>('gestiones.select', { gestion }),
+  gestionesSelect: (gestion: string) =>
+    callBackend<Record<string, unknown>>('gestiones.select', { id: gestion, gestion }),
+  gestionesCreate: (payload: { anio: number; requestId?: string }) =>
+    callBackend<Record<string, unknown>>('gestiones.create', {
+      anio: payload.anio,
+      ...(payload.requestId ? { requestId: payload.requestId } : {}),
+    }),
+  gestionesPreviewClose: (
+    payload: {
+      gestionId: string;
+      tcCierre?: number | null;
+      contabilizarDiferencias?: boolean;
+    },
+    options?: { signal?: AbortSignal }
+  ) =>
+    callBackend<Record<string, unknown>>(
+      'gestiones.previewClose',
+      {
+        id: payload.gestionId,
+        gestionId: payload.gestionId,
+        gestion: payload.gestionId,
+        ...(payload.tcCierre !== undefined &&
+        payload.tcCierre !== null &&
+        Number.isFinite(payload.tcCierre) &&
+        payload.tcCierre > 0
+          ? { tcCierre: payload.tcCierre, tc: payload.tcCierre }
+          : {}),
+        ...(typeof payload.contabilizarDiferencias === 'boolean'
+          ? {
+              contabilizarDiferencias: payload.contabilizarDiferencias,
+              contabilizarDiferenciasCambiarias: payload.contabilizarDiferencias,
+            }
+          : {}),
+      },
+      options
+    ),
+  gestionesClose: (payload: {
+    gestionId: string;
+    tcCierre: number;
+    contabilizarDiferencias: boolean;
+    requestId: string;
+  }) =>
+    callBackend<Record<string, unknown>>('gestiones.close', {
+      id: payload.gestionId,
+      gestionId: payload.gestionId,
+      gestion: payload.gestionId,
+      tcCierre: payload.tcCierre,
+      tc: payload.tcCierre,
+      contabilizarDiferencias: payload.contabilizarDiferencias,
+      contabilizarDiferenciasCambiarias: payload.contabilizarDiferencias,
+      confirmar: true,
+      requestId: payload.requestId,
+    }),
+  gestionesReopen: (payload: { gestionId: string; requestId: string }) =>
+    callBackend<Record<string, unknown>>('gestiones.reopen', {
+      id: payload.gestionId,
+      gestionId: payload.gestionId,
+      gestion: payload.gestionId,
+      confirmar: true,
+      requestId: payload.requestId,
+    }),
+  gestionesDelete: (payload: { gestionId: string; confirmado: boolean; requestId: string }) =>
+    callBackend<Record<string, unknown>>('gestiones.delete', {
+      id: payload.gestionId,
+      gestionId: payload.gestionId,
+      gestion: payload.gestionId,
+      confirmar: payload.confirmado,
+      confirmado: payload.confirmado,
+      confirm: payload.confirmado,
+      requestId: payload.requestId,
+    }),
   cuentasList: (payload: Record<string, unknown> = {}) =>
     callBackend<AccountItem[] | { cuentas?: AccountItem[] }>('cuentas.list', payload),
   cuentasGet: (payload: { id: string }) =>
@@ -271,7 +548,18 @@ export const backendService = {
     callBackend<Record<string, unknown>>('cuentas.favorite', payload),
   cuentasReorder: (payload: Record<string, unknown>) =>
     callBackend<Record<string, unknown>>('cuentas.reorder', payload),
-  tcGet: (payload: Record<string, unknown> = {}) => callBackend<ExchangeRateInfo | number>('tc.get', payload),
+  tcGet: (payload: Record<string, unknown> = {}) =>
+    callBackend<ExchangeRateInfo | Record<string, unknown> | number>('tc.get', payload),
+  tcMode: (payload: { modo: TcMode }) =>
+    callBackend<Record<string, unknown>>('tc.mode', payload),
+  tcSimulate: (payload: { tc: number; fecha: string }) =>
+    callBackend<TcSimulationResult | Record<string, unknown>>('tc.simulate', payload),
+  tcApply: (payload: { tc: number; fecha: string; requestId: string }) =>
+    callBackend<TcApplyResult | Record<string, unknown>>('tc.apply', payload),
+  bcbGet: (payload: Record<string, unknown> = {}) =>
+    callBackend<BcbQuoteInfo | Record<string, unknown>>('bcb.get', payload),
+  bcbApply: (payload: { tc: number; fecha: string; requestId: string }) =>
+    callBackend<TcApplyResult | Record<string, unknown>>('bcb.apply', payload),
   tcHistory: (payload: Record<string, unknown> = {}) =>
     callBackend<ExchangeRateInfo[] | { history?: ExchangeRateInfo[]; historial?: ExchangeRateInfo[]; items?: ExchangeRateInfo[] }>(
       'tc.history',
@@ -365,42 +653,113 @@ export const backendService = {
   reportesMensuales: (filters: { gestion?: string } = {}) =>
     callBackend<MonthlyResultsData>('reportes.mensuales', filters),
 
+  reportesExport: (payload: { gestion?: string; tipo?: string; formato?: string } = {}) =>
+    callBackend<Record<string, unknown>>('reportes.export', payload),
+
   // 10% a Iglesia
-  iglesiaSummary: (filters: { gestion?: string } = {}) =>
-    callBackend<ChurchSummaryData>('iglesia.summary', filters),
+  iglesiaSummary: (filters: { gestionId?: string; gestion?: string } = {}) => {
+    const gid = (filters.gestionId || filters.gestion || '').trim();
+    if (gid && isAllGestiones(gid)) {
+      return Promise.resolve({
+        ok: false,
+        error: 'La acción iglesia.summary requiere una gestión individual, no "Todas las gestiones".',
+        code: 'INVALID_GESTION_ID',
+        version: null,
+      } as BackendResponse<ChurchSummaryData>);
+    }
+    const payload = gid ? { gestionId: gid, gestion: gid } : {};
+    return callBackend<ChurchSummaryData>('iglesia.summary', payload);
+  },
 
-  iglesiaObligations: (filters: { gestion?: string } = {}) =>
-    callBackend<
+  iglesiaObligations: (filters: { gestionId?: string; gestion?: string } = {}) => {
+    const gid = (filters.gestionId || filters.gestion || '').trim();
+    const payload = gid && !isAllGestiones(gid)
+      ? { gestionId: gid, gestion: gid }
+      : {};
+    return callBackend<
       ChurchObligationItem[] | { obligations?: ChurchObligationItem[]; obligaciones?: ChurchObligationItem[]; items?: ChurchObligationItem[] }
-    >('iglesia.obligations', filters),
+    >('iglesia.obligations', payload);
+  },
 
-  iglesiaList: (filters: { gestion?: string; soloActivos?: boolean } = {}) =>
-    callBackend<ChurchRecordItem[] | { registros?: ChurchRecordItem[]; items?: ChurchRecordItem[]; iglesia?: ChurchRecordItem[] }>(
-      'iglesia.list',
-      filters
-    ),
+  iglesiaList: (filters: { gestionId?: string; gestion?: string; soloActivos?: boolean } = {}) => {
+    const gid = (filters.gestionId || filters.gestion || '').trim();
+    const payload: Record<string, unknown> = {};
+    if (gid && !isAllGestiones(gid)) {
+      payload.gestionId = gid;
+      payload.gestion = gid;
+    }
+    if (filters.soloActivos !== undefined) {
+      payload.soloActivos = filters.soloActivos;
+    }
+    return callBackend<
+      ChurchRecordItem[] | { registros?: ChurchRecordItem[]; items?: ChurchRecordItem[]; iglesia?: ChurchRecordItem[] }
+    >('iglesia.list', payload);
+  },
 
   iglesiaPay: (payload: Record<string, unknown>) =>
     callBackend<Record<string, unknown>>('iglesia.pay', payload),
 
   // Conciliación bancaria
-  conciliacionList: (filters: { gestion?: string; cuenta?: string } = {}) =>
+  conciliacionList: (filters: { cuentaId?: string; gestionId?: string } = {}) =>
     callBackend<ConciliacionItem[] | { conciliaciones?: ConciliacionItem[]; items?: ConciliacionItem[] }>(
       'conciliacion.list',
       filters
     ),
 
-  conciliacionGet: (payload: { id: string; conciliacionId?: string; gestion?: string }) =>
+  conciliacionGet: (payload: { id: string }) =>
     callBackend<Record<string, unknown>>('conciliacion.get', payload),
 
-  conciliacionCreate: (payload: Record<string, unknown>) =>
-    callBackend<Record<string, unknown>>('conciliacion.create', payload),
+  conciliacionCreate: (payload: {
+    cuentaId: string;
+    gestionId: string;
+    desde: string;
+    hasta: string;
+    saldoReal: number;
+    observacion?: string;
+  }) => callBackend<Record<string, unknown>>('conciliacion.create', payload),
 
-  conciliacionVerify: (payload: Record<string, unknown>) =>
+  conciliacionUpdate: (payload: {
+    id: string;
+    desde?: string;
+    hasta?: string;
+    saldoReal?: number;
+    observacion?: string;
+  }) => callBackend<Record<string, unknown>>('conciliacion.update', payload),
+
+  conciliacionVerify: (payload: { id: string; verificado: boolean; observacion?: string }) =>
     callBackend<Record<string, unknown>>('conciliacion.verify', payload),
 
-  conciliacionClose: (payload: Record<string, unknown>) =>
+  conciliacionClose: (payload: { id: string }) =>
     callBackend<Record<string, unknown>>('conciliacion.close', payload),
+
+  conciliacionDelete: (payload: { id: string; confirmar: true }) =>
+    callBackend<{ id?: string; eliminada?: boolean; [key: string]: unknown }>(
+      'conciliacion.delete',
+      payload
+    ),
+
+  conciliacionReopen: (payload: { id: string; confirmar: true }) =>
+    callBackend<Record<string, unknown>>('conciliacion.reopen', payload),
+
+  // Copias de seguridad y restauración
+  backupExport: () => callBackend<BackupExportPayload>('backup.export'),
+
+  backupCreate: () => callBackend<BackupDriveItem>('backup.create'),
+
+  backupList: () =>
+    callBackend<
+      | BackupDriveItem[]
+      | { copias?: BackupDriveItem[]; backups?: BackupDriveItem[]; items?: BackupDriveItem[] }
+    >('backup.list'),
+
+  backupValidate: (payload: { archivo: BackupExportPayload }) =>
+    callBackend<BackupValidateResult>('backup.validate', payload),
+
+  backupRestore: (payload: {
+    archivo: BackupExportPayload;
+    confirmacion: 'RESTAURAR';
+    revisionActual: string | number;
+  }) => callBackend<BackupRestoreResult>('backup.restore', payload),
 
   // Plantillas, movimientos recurrentes y pendientes
   recurrentesList: (filters: { soloPendientes?: boolean; gestion?: string } = {}) =>
@@ -408,37 +767,65 @@ export const backendService = {
       | PendingRecurrentItem[]
       | {
           plantillas?: PlantillaItem[];
-          recurrentes?: PendingRecurrentItem[];
+          recurrentes?: RecurrenteScheduleItem[];
           pendientes?: PendingRecurrentItem[];
           items?: PendingRecurrentItem[];
         }
     >('recurrentes.list', filters),
 
-  plantillasSave: (payload: Record<string, unknown>) =>
-    callBackend<Record<string, unknown>>('plantillas.save', payload),
+  plantillasSave: (payload: {
+    id?: string;
+    nombre: string;
+    datos: Record<string, unknown>;
+    favorito?: boolean;
+    orden?: number;
+  }) => callBackend<Record<string, unknown>>('plantillas.save', payload),
 
-  plantillasDelete: (payload: Record<string, unknown>) =>
+  plantillasDelete: (payload: { id: string }) =>
     callBackend<Record<string, unknown>>('plantillas.delete', payload),
 
-  recurrentesCreate: (payload: Record<string, unknown>) =>
-    callBackend<Record<string, unknown>>('recurrentes.create', payload),
+  recurrentesCreate: (payload: {
+    nombre: string;
+    frecuencia: string;
+    intervalo: number;
+    fechaInicio: string;
+    fechaFin?: string;
+    moneda?: string;
+    importe?: number;
+    datos: Record<string, unknown>;
+  }) => callBackend<Record<string, unknown>>('recurrentes.create', payload),
+
+  recurrentesUpdate: (payload: {
+    id: string;
+    nombre?: string;
+    frecuencia?: string;
+    intervalo?: number;
+    fechaInicio?: string;
+    fechaFin?: string;
+    moneda?: string;
+    importe?: number;
+    datos?: Record<string, unknown>;
+  }) => callBackend<Record<string, unknown>>('recurrentes.update', payload),
 
   recurrentesGenerate: (payload: Record<string, unknown> = {}) =>
-    callBackend<Record<string, unknown>>('recurrentes.generate', payload),
+    callBackend<{ generados?: number; pendientes?: unknown[]; [key: string]: unknown }>(
+      'recurrentes.generate',
+      payload
+    ),
 
-  recurrentesStatus: (payload: Record<string, unknown>) =>
+  recurrentesStatus: (payload: { id: string; estado: 'ACTIVO' | 'PAUSADO' | 'ELIMINADO' }) =>
     callBackend<Record<string, unknown>>('recurrentes.status', payload),
 
-  pendientesUpdate: (payload: Record<string, unknown>) =>
+  pendientesUpdate: (payload: { id: string; cambios: Record<string, unknown> }) =>
     callBackend<Record<string, unknown>>('pendientes.update', payload),
 
-  pendientesConfirm: (payload: Record<string, unknown>) =>
+  pendientesConfirm: (payload: { id: string; cambios?: Record<string, unknown> }) =>
     callBackend<Record<string, unknown>>('pendientes.confirm', payload),
 
-  pendientesConfirmAll: (payload: Record<string, unknown> = {}) =>
-    callBackend<Record<string, unknown>>('pendientes.confirmAll', payload),
+  pendientesConfirmAll: (payload: { ids: string[] } | Record<string, unknown> = {}) =>
+    callBackend<ConfirmAllResponseData>('pendientes.confirmAll', payload),
 
-  pendientesSkip: (payload: Record<string, unknown>) =>
+  pendientesSkip: (payload: { id: string }) =>
     callBackend<Record<string, unknown>>('pendientes.skip', payload),
 
   // Sincronización Local-First (manifiesto, snapshot paginado y cambios incrementales)
@@ -459,3 +846,63 @@ export const backendService = {
     limit: number;
   }) => callBackend<SyncChangesData>('sync.changes', payload),
 };
+
+export async function fetchAllBackendJournalRows(filters: {
+  gestion?: string;
+  desde?: string;
+  hasta?: string;
+  cuenta?: string;
+  limit?: number;
+} = {}): Promise<{ ok: boolean; rows: JournalRow[]; error?: string }> {
+  const limit = filters.limit ?? 500;
+  const collected: JournalRow[] = [];
+  let page = 1;
+  let cursor: string | undefined;
+
+  for (let safety = 0; safety < 100; safety++) {
+    const res = await backendService.contabilidadList({
+      gestion: filters.gestion,
+      desde: filters.desde,
+      hasta: filters.hasta,
+      cuenta: filters.cuenta,
+      limit,
+      page,
+      ...(cursor ? { cursor } : {}),
+    });
+
+    if (!res.ok) {
+      return { ok: false, rows: collected, error: res.error };
+    }
+
+    const raw = res.data;
+    const chunk: JournalRow[] = Array.isArray(raw)
+      ? raw
+      : Array.isArray(raw?.filas)
+        ? raw.filas
+        : Array.isArray(raw?.movimientos)
+          ? raw.movimientos
+          : Array.isArray(raw?.items)
+            ? raw.items
+            : Array.isArray(raw?.rows)
+              ? raw.rows
+              : [];
+
+    collected.push(...chunk);
+
+    if (Array.isArray(raw)) break;
+    const nextCursor = typeof raw?.nextCursor === 'string' && raw.nextCursor ? raw.nextCursor : undefined;
+    const nextPage = typeof raw?.nextPage === 'number' && raw.nextPage > page ? raw.nextPage : undefined;
+    const hasMore = Boolean(raw?.hasMore || raw?.hasNext || nextCursor || nextPage);
+    if (!hasMore || chunk.length === 0) break;
+
+    if (nextCursor) {
+      cursor = nextCursor;
+    } else if (nextPage) {
+      page = nextPage;
+    } else {
+      page += 1;
+    }
+  }
+
+  return { ok: true, rows: collected };
+}

@@ -10,74 +10,132 @@ import {
   Repeat,
   Settings,
 } from 'lucide-react';
-import { PWAInstallButton } from '../components/PWAInstallButton';
+import { SettingsIconTile, type IconTileTone } from '../components/ui/AppleUI';
 import { useI18n } from '../i18n/I18nContext';
 import type { NavRoute } from '../types/accounting';
 
 interface MasViewProps {
   onNavigate: (route: NavRoute) => void;
   onLogout: () => void;
+  pendingCount?: number;
 }
 
-export const MasView: React.FC<MasViewProps> = ({ onNavigate, onLogout }) => {
+export const MasView: React.FC<MasViewProps> = ({ onNavigate, onLogout, pendingCount = 0 }) => {
   const { t } = useI18n();
 
-  const items: Array<{
-    id: NavRoute;
-    title: string;
+  const accountingItems: Array<{
+    route: NavRoute;
+    label: string;
     desc: string;
     icon: React.ComponentType<{ className?: string }>;
+    tone: IconTileTone;
+    badge?: number;
   }> = [
-    { id: 'mayor', title: t.nav.mayor, desc: t.mas.mayorDesc, icon: BookText },
-    { id: 'cuentas', title: t.nav.cuentas, desc: t.mas.cuentasDesc, icon: FolderTree },
-    { id: 'iglesia', title: t.nav.iglesia, desc: t.mas.iglesiaDesc, icon: HeartHandshake },
-    { id: 'conciliacion', title: t.nav.conciliacion, desc: t.mas.conciliacionDesc, icon: Building2 },
-    { id: 'recurrentes', title: t.nav.recurrentes, desc: t.mas.recurrentesDesc, icon: Repeat },
-    { id: 'reportes', title: t.nav.reportes, desc: t.mas.reportesDesc, icon: FileSpreadsheet },
-    { id: 'ajustes', title: t.nav.ajustes, desc: t.mas.ajustesDesc, icon: Settings },
+    {
+      route: 'mayor',
+      label: t.nav.mayor,
+      desc: t.mas.mayorDesc,
+      icon: BookText,
+      tone: 'emerald',
+    },
+    {
+      route: 'cuentas',
+      label: t.nav.cuentas,
+      desc: t.mas.cuentasDesc,
+      icon: FolderTree,
+      tone: 'teal',
+    },
+    {
+      route: 'conciliacion',
+      label: t.nav.conciliacion,
+      desc: t.mas.conciliacionDesc,
+      icon: Building2,
+      tone: 'blue',
+    },
+    {
+      route: 'recurrentes',
+      label: t.nav.recurrentes,
+      desc: t.mas.recurrentesDesc,
+      icon: Repeat,
+      tone: 'indigo',
+      badge: pendingCount,
+    },
+    {
+      route: 'iglesia',
+      label: t.nav.iglesia,
+      desc: t.mas.iglesiaDesc,
+      icon: HeartHandshake,
+      tone: 'amber',
+    },
+    {
+      route: 'reportes',
+      label: t.nav.reportes,
+      desc: t.mas.reportesDesc,
+      icon: FileSpreadsheet,
+      tone: 'violet',
+    },
   ];
 
   return (
-    <div className="max-w-2xl space-y-5">
-      <div>
-        <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">{t.mas.title}</h1>
-        <p className="mt-0.5 text-xs text-slate-500">{t.mas.subtitle}</p>
+    <div className="space-y-5 max-w-2xl">
+      <div className="px-0.5">
+        <h1 className="text-xl sm:text-lg font-bold tracking-tight text-slate-900">
+          {t.mas.title}
+        </h1>
+        <p className="text-xs text-slate-500 mt-0.5">{t.mas.subtitle}</p>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100 overflow-hidden">
-        {items.map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onNavigate(item.id)}
-              className="w-full px-4 py-3 min-h-[54px] flex items-center justify-between gap-3 text-left hover:bg-slate-50 active:bg-emerald-50/40 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="h-9 w-9 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-emerald-700 shrink-0">
-                  <Icon className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[13px] font-semibold text-slate-900 truncate">{item.title}</p>
-                  <p className="text-[11px] text-slate-500 truncate">{item.desc}</p>
-                </div>
-              </div>
-              <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
-            </button>
-          );
-        })}
+      {/* Accounting Modules Group */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white divide-y divide-slate-100 overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.02)]">
+        {accountingItems.map((item) => (
+          <button
+            key={item.route}
+            type="button"
+            onClick={() => onNavigate(item.route)}
+            className="w-full min-h-[56px] px-4 py-3 flex items-center gap-3.5 text-left hover:bg-slate-50/80 active:bg-slate-100/80 transition-colors cursor-pointer"
+          >
+            <SettingsIconTile icon={item.icon} tone={item.tone} />
+            <div className="min-w-0 flex-1">
+              <p className="text-[14px] font-semibold text-slate-900 truncate">{item.label}</p>
+              <p className="text-[11.5px] text-slate-500 mt-0.5 line-clamp-1">{item.desc}</p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {item.badge !== undefined && item.badge > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-amber-500 text-white text-[11px] font-bold tabular-nums">
+                  {item.badge}
+                </span>
+              )}
+              <ChevronRight className="h-4 w-4 text-slate-300" />
+            </div>
+          </button>
+        ))}
       </div>
 
-      <div className="space-y-2 lg:hidden">
-        <PWAInstallButton variant="sidebar" />
+      {/* Settings Group */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.02)]">
+        <button
+          type="button"
+          onClick={() => onNavigate('ajustes')}
+          className="w-full min-h-[56px] px-4 py-3 flex items-center gap-3.5 text-left hover:bg-slate-50/80 active:bg-slate-100/80 transition-colors cursor-pointer"
+        >
+          <SettingsIconTile icon={Settings} tone="slate" />
+          <div className="min-w-0 flex-1">
+            <p className="text-[14px] font-semibold text-slate-900">{t.nav.ajustes}</p>
+            <p className="text-[11.5px] text-slate-500 mt-0.5 line-clamp-1">{t.mas.ajustesDesc}</p>
+          </div>
+          <ChevronRight className="h-4 w-4 text-slate-300 shrink-0" />
+        </button>
+      </div>
+
+      {/* Separated Logout Action */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.02)]">
         <button
           type="button"
           onClick={onLogout}
-          className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 min-h-[44px] text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+          className="w-full min-h-[50px] px-4 py-3 flex items-center gap-3.5 text-left text-red-600 hover:bg-red-50/60 active:bg-red-50 transition-colors cursor-pointer"
         >
-          <LogOut className="h-4 w-4 text-slate-500" />
-          <span>{t.auth.logout}</span>
+          <SettingsIconTile icon={LogOut} tone="rose" />
+          <span className="text-[14px] font-medium">{t.auth.logout}</span>
         </button>
       </div>
     </div>

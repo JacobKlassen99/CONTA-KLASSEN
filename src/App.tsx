@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { AppShell } from './components/AppShell';
 import { InitialSyncScreen } from './components/InitialSyncScreen';
 import { PinLoginScreen, type BackendHealthState } from './components/PinLoginScreen';
+import { TcUpdateModal } from './components/TcUpdateModal';
 import { I18nProvider, useI18n } from './i18n/I18nContext';
 import {
   getVaultStatus,
@@ -12,18 +13,20 @@ import {
   readGestionesLocal,
   readLatestTcLocal,
   readPendientesLocal,
+  readTcModeLocal,
   saveActiveGestionLocal,
   unlockLocalVault,
   useLocalDataVersion,
 } from './local/store';
 import { computeResumenInicioLocal } from './local/accountingEngine';
-import { normalizeTc } from './local/normalizers';
 import {
+  fetchTcStatus,
   getSyncStatusSnapshot,
   hydrateSyncStatusFromVault,
   notifyNetworkConnectivity,
-  refreshOfficialReportsForGestion,
+  runRecurrentesGenerate,
   setPendingAuthPromise,
+  subscribeRestoreCompleted,
   subscribeSyncStatus,
   triggerSync,
   type SyncStatusSnapshot,
@@ -36,25 +39,29 @@ import type {
   NavRoute,
   PendingRecurrentItem,
   PeriodSummaryData,
+  TcMode,
 } from './types/accounting';
-import { ALL_GESTIONES_ID, isAllGestiones } from './utils/format';
-import { AjustesView } from './views/AjustesView';
+import type { PersistedDiarioViewState } from './utils/diarioFilters';
+import { ALL_GESTIONES_ID, isAllGestiones, todayIsoDate } from './utils/format';
 import { BalanceGeneralView } from './views/BalanceGeneralView';
-import { ConciliacionView } from './views/ConciliacionView';
 import { EstadoResultadosView } from './views/EstadoResultadosView';
-import { IglesiaView } from './views/IglesiaView';
 import { InicioView } from './views/InicioView';
 import { LibroDiarioView } from './views/LibroDiarioView';
 import { LibroMayorView } from './views/LibroMayorView';
 import { MasView } from './views/MasView';
-import { PlanCuentasView } from './views/PlanCuentasView';
-import { RecurrentesView } from './views/RecurrentesView';
-import { ReportesView } from './views/ReportesView';
+
+const AjustesView = lazy(() => import('./views/AjustesView').then((m) => ({ default: m.AjustesView })));
+const ConciliacionView = lazy(() => import('./views/ConciliacionView').then((m) => ({ default: m.ConciliacionView })));
+const IglesiaView = lazy(() => import('./views/IglesiaView').then((m) => ({ default: m.IglesiaView })));
+const PlanCuentasView = lazy(() => import('./views/PlanCuentasView').then((m) => ({ default: m.PlanCuentasView })));
+const RecurrentesView = lazy(() => import('./views/RecurrentesView').then((m) => ({ default: m.RecurrentesView })));
+const ReportesView = lazy(() => import('./views/ReportesView').then((m) => ({ default: m.ReportesView })));
 
 type AppPhase = 'locked' | 'initial_sync' | 'ready';
 
 const SYNC_INTERVAL_MS = 60_000;
 const FOCUS_THROTTLE_MS = 15_000;
+const PRIMARY_TAB_ROUTES: NavRoute[] = ['inicio', 'diario', 'resultados', 'balance', 'mas'];
 
 const ContaKlassenApp: React.FC = () => {
   const { t } = useI18n();
@@ -72,27 +79,94 @@ const ContaKlassenApp: React.FC = () => {
   const [syncState, setSyncState] = useState<SyncStatusSnapshot>(getSyncStatusSnapshot);
 
   const [activeRoute, setActiveRoute] = useState<NavRoute>('inicio');
+  const [routeHistory, setRouteHistory] = useState<NavRoute[]>([]);
   const [selectedLedgerAccount, setSelectedLedgerAccount] = useState('');
+  const [diarioFilterState, setDiarioFilterState] = useState<PersistedDiarioViewState>({
+    desde: '',
+    hasta: '',
+    cuenta: '',
+    search: '',
+    originFilter: 'movimientos',
+    columnFilters: {},
+  });
 
   // Reactive local-first state hydrated from encrypted IndexedDB
   const [gestiones, setGestiones] = useState<GestionItem[]>([]);
   const [activeGestion, setActiveGestion] = useState('');
   const [selectedGestion, setSelectedGestion] = useState('');
   const [tc, setTc] = useState<ExchangeRateInfo | null>(null);
+  const [tcMode, setTcMode] = useState<TcMode>('MANUAL');
+  const [showTcModal, setShowTcModal] = useState(false);
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [summary, setSummary] = useState<PeriodSummaryData | null>(null);
   const [pendingRecurrences, setPendingRecurrences] = useState<PendingRecurrentItem[]>([]);
 
   const lastFocusSyncAtRef = useRef<number>(0);
   const tcFallbackFetchedRef = useRef<boolean>(false);
+  const startupGenerateDoneRef = useRef<boolean>(false);
+  const lastAutoDayRef = useRef<string>(todayIsoDate());
+  const scrollByRouteRef = useRef<Partial<Record<NavRoute, number>>>({});
 
   // Subscribe to background sync status updates
   useEffect(() => {
     return subscribeSyncStatus(setSyncState);
   }, []);
 
+  const restoreScrollForRoute = useCallback((route: NavRoute, resetIfMissing = false) => {
+    if (typeof window === 'undefined') return;
+    const saved = scrollByRouteRef.current[route];
+    window.requestAnimationFrame(() => {
+      window.scrollTo({
+        top: saved !== undefined ? saved : resetIfMissing ? 0 : 0,
+        behavior: 'instant' as ScrollBehavior,
+      });
+    });
+  }, []);
+
+  const handleNavigate = useCallback(
+    (nextRoute: NavRoute, options?: { pushHistory?: boolean }) => {
+      if (nextRoute === activeRoute) return;
+      if (typeof window !== 'undefined') {
+        scrollByRouteRef.current[activeRoute] = window.scrollY;
+      }
+      const isPrimary = PRIMARY_TAB_ROUTES.includes(nextRoute);
+      if (options?.pushHistory) {
+        setRouteHistory((prev) => [...prev.slice(-12), activeRoute]);
+      } else if (isPrimary) {
+        setRouteHistory([]);
+      } else {
+        setRouteHistory((prev) => [...prev.slice(-12), activeRoute]);
+      }
+      setActiveRoute(nextRoute);
+      restoreScrollForRoute(nextRoute, true);
+    },
+    [activeRoute, restoreScrollForRoute]
+  );
+
+  const handleGoBack = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      scrollByRouteRef.current[activeRoute] = window.scrollY;
+    }
+    setRouteHistory((prev) => {
+      if (prev.length > 0) {
+        const target = prev[prev.length - 1];
+        setActiveRoute(target);
+        restoreScrollForRoute(target);
+        return prev.slice(0, -1);
+      }
+      setActiveRoute('mas');
+      restoreScrollForRoute('mas');
+      return [];
+    });
+  }, [activeRoute, restoreScrollForRoute]);
+
   const resetMemoryState = useCallback(() => {
     tcFallbackFetchedRef.current = false;
+    startupGenerateDoneRef.current = false;
+    lastAutoDayRef.current = todayIsoDate();
+    scrollByRouteRef.current = {};
+    setRouteHistory([]);
+    setShowTcModal(false);
     setSummary(null);
     setPendingRecurrences([]);
     setAccounts([]);
@@ -100,39 +174,78 @@ const ContaKlassenApp: React.FC = () => {
     setActiveGestion('');
     setSelectedGestion('');
     setTc(null);
+    setTcMode('MANUAL');
+    setDiarioFilterState({
+      desde: '',
+      hasta: '',
+      cuenta: '',
+      search: '',
+      originFilter: 'movimientos',
+      columnFilters: {},
+    });
   }, []);
 
   const loadFromLocalDb = useCallback(async (activeOverride?: string) => {
-    const [localGestiones, savedActiveGestion, localTc, localAccounts] = await Promise.all([
+    const [localGestiones, savedActiveGestion, localTc, localTcMode, localAccounts] = await Promise.all([
       readGestionesLocal(),
       readActiveGestionLocal(),
       readLatestTcLocal(),
+      readTcModeLocal(),
       readCuentasLocal(),
     ]);
 
+    const validGestionIds = new Set(localGestiones.map((g) => g.id));
+    const pickValid = (id?: string): string => {
+      if (!id || isAllGestiones(id)) return '';
+      if (localGestiones.length === 0 || validGestionIds.has(id)) return id;
+      return '';
+    };
+
+    const fallbackGestion =
+      localGestiones.find((g) => g.activa && !g.cerrada)?.id ??
+      localGestiones.find((g) => g.activa)?.id ??
+      localGestiones.find((g) => !g.cerrada)?.id ??
+      localGestiones[0]?.id ??
+      '';
+
     const candidateActive =
-      (activeOverride && !isAllGestiones(activeOverride) ? activeOverride : '') ||
-      (savedActiveGestion && !isAllGestiones(savedActiveGestion) ? savedActiveGestion : '') ||
-      (localGestiones.find((g) => g.activa)?.id ?? localGestiones[0]?.id ?? '');
+      pickValid(activeOverride) || pickValid(savedActiveGestion) || fallbackGestion;
+
+    // Persist repaired active gestion if the previously saved one was deleted on the server
+    if (
+      candidateActive &&
+      savedActiveGestion &&
+      savedActiveGestion !== candidateActive &&
+      localGestiones.length > 0 &&
+      !validGestionIds.has(savedActiveGestion)
+    ) {
+      void saveActiveGestionLocal(candidateActive).catch(() => {});
+    }
 
     const [localSummaryRes, localPendientes] = await Promise.all([
       computeResumenInicioLocal(candidateActive),
-      readPendientesLocal(candidateActive),
+      readPendientesLocal(),
     ]);
 
     setGestiones(localGestiones);
     setActiveGestion(candidateActive);
-    setSelectedGestion((prev) => (prev ? prev : candidateActive));
+    setSelectedGestion((prev) => {
+      if (!prev) return candidateActive;
+      if (isAllGestiones(prev)) return prev;
+      if (localGestiones.length > 0 && !validGestionIds.has(prev)) {
+        return candidateActive;
+      }
+      return prev;
+    });
+    setTcMode(localTc?.modo ?? localTcMode);
     if (localTc && localTc.valor !== null) {
       setTc(localTc);
     } else if (typeof navigator !== 'undefined' && navigator.onLine && !tcFallbackFetchedRef.current) {
       tcFallbackFetchedRef.current = true;
-      void backendService.tcGet().then((res) => {
+      void fetchTcStatus().then((res) => {
         if (res.ok && res.data) {
-          const serverTc = normalizeTc(res.data);
-          if (serverTc && serverTc.valor !== null) {
-            setTc(serverTc);
-          }
+          if (res.data.valor !== null) setTc(res.data);
+          if (res.data.modo) setTcMode(res.data.modo);
         }
       });
     } else {
@@ -149,6 +262,17 @@ const ContaKlassenApp: React.FC = () => {
       void loadFromLocalDb(activeGestion || undefined);
     }
   }, [phase, localVersion, loadFromLocalDb, activeGestion]);
+
+  // Reset accounting view caches & reload fresh active gestión/TC/accounts after a backup restore (local or other tab)
+  useEffect(() => {
+    return subscribeRestoreCompleted(() => {
+      tcFallbackFetchedRef.current = false;
+      setSelectedLedgerAccount('');
+      setActiveGestion('');
+      setSelectedGestion('');
+      void loadFromLocalDb();
+    });
+  }, [loadFromLocalDb]);
 
   const checkHealth = useCallback(async () => {
     if (!navigator.onLine) {
@@ -204,13 +328,32 @@ const ContaKlassenApp: React.FC = () => {
     return () => setOnSessionExpired(null);
   }, [resetMemoryState]);
 
-  // Automatic Manifest Sync checks (open, return to app, online recovery, 60s visible interval)
+  // Automatic Manifest Sync checks + recurrentes.generate (session start, online recovery, day rollover)
   useEffect(() => {
     if (phase !== 'ready') return;
+
+    const maybeRunDayRolloverGenerate = () => {
+      const today = todayIsoDate();
+      if (today !== lastAutoDayRef.current) {
+        lastAutoDayRef.current = today;
+        if (navigator.onLine) {
+          void runRecurrentesGenerate({ trigger: 'day_rollover' });
+        }
+      }
+    };
+
+    if (!startupGenerateDoneRef.current && navigator.onLine) {
+      startupGenerateDoneRef.current = true;
+      lastAutoDayRef.current = todayIsoDate();
+      void runRecurrentesGenerate({ trigger: 'session_start' });
+      void fetchTcStatus().catch(() => {});
+    }
 
     const handleOnline = () => {
       notifyNetworkConnectivity(true);
       void triggerSync({ reason: 'online' });
+      lastAutoDayRef.current = todayIsoDate();
+      void runRecurrentesGenerate({ trigger: 'online_recovery' });
     };
 
     const handleOffline = () => {
@@ -219,6 +362,7 @@ const ContaKlassenApp: React.FC = () => {
 
     const triggerReturnSync = () => {
       if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      maybeRunDayRolloverGenerate();
       const now = Date.now();
       if (now - lastFocusSyncAtRef.current < FOCUS_THROTTLE_MS) return;
       lastFocusSyncAtRef.current = now;
@@ -238,6 +382,7 @@ const ContaKlassenApp: React.FC = () => {
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
+        maybeRunDayRolloverGenerate();
         void triggerSync({ reason: 'interval' });
       }
     }, SYNC_INTERVAL_MS);
@@ -373,9 +518,8 @@ const ContaKlassenApp: React.FC = () => {
     await saveActiveGestionLocal(gestionId);
     await loadFromLocalDb(gestionId);
 
-    // Sync active fiscal year preference & official report references in background when online
+    // Sync active fiscal year preference in background without triggering batch report refreshes
     if (navigator.onLine) {
-      void refreshOfficialReportsForGestion(gestionId);
       void backendService.gestionesSelect(gestionId).then((res) => {
         if (res.ok) {
           void triggerSync({ reason: 'mutation' });
@@ -385,18 +529,69 @@ const ContaKlassenApp: React.FC = () => {
   };
 
   const handleSelectHeaderGestion = async (gestionId: string) => {
-    if (isAllGestiones(gestionId)) {
-      // Query/view filter only — never overwrite persisted active accounting gestión
-      setSelectedGestion(ALL_GESTIONES_ID);
+    // Consultation view filter only — never alters persisted activeGestion or calls GAS/report refreshes
+    setSelectedGestion(isAllGestiones(gestionId) ? ALL_GESTIONES_ID : gestionId);
+  };
+
+  const handleGestionLifecycleComplete = async (
+    nextGestionId?: string,
+    options?: { isReopen?: boolean }
+  ) => {
+    const localGestiones = await readGestionesLocal().catch(() => gestiones);
+    const validIds = new Set(localGestiones.map((g) => g.id));
+    const requested = nextGestionId && !isAllGestiones(nextGestionId) ? nextGestionId : '';
+
+    if (options?.isReopen) {
+      // Reopening a historical year must keep the current operational open year as activeGestion
+      const currentActiveObj = localGestiones.find((g) => g.id === activeGestion);
+      const preservedActive =
+        (currentActiveObj && !currentActiveObj.cerrada ? currentActiveObj.id : '') ||
+        localGestiones.find((g) => g.activa && !g.cerrada)?.id ||
+        [...localGestiones]
+          .filter((g) => !g.cerrada)
+          .sort((a, b) => (b.anio ?? 0) - (a.anio ?? 0))[0]?.id ||
+        (activeGestion && validIds.has(activeGestion) ? activeGestion : '') ||
+        requested;
+
+      if (preservedActive) {
+        setActiveGestion(preservedActive);
+        await saveActiveGestionLocal(preservedActive).catch(() => {});
+      }
+      if (requested && (localGestiones.length === 0 || validIds.has(requested))) {
+        setSelectedGestion(requested);
+      } else if (preservedActive) {
+        setSelectedGestion(preservedActive);
+      }
+      await loadFromLocalDb(preservedActive || undefined);
       return;
     }
-    await handleSelectActiveGestion(gestionId);
+
+    const resolvedTarget =
+      (requested && (localGestiones.length === 0 || validIds.has(requested)) ? requested : '') ||
+      (activeGestion && validIds.has(activeGestion) ? activeGestion : '') ||
+      localGestiones.find((g) => g.activa && !g.cerrada)?.id ||
+      localGestiones.find((g) => g.activa)?.id ||
+      localGestiones.find((g) => !g.cerrada)?.id ||
+      localGestiones[0]?.id ||
+      '';
+
+    if (resolvedTarget) {
+      setActiveGestion(resolvedTarget);
+      setSelectedGestion(resolvedTarget);
+      await saveActiveGestionLocal(resolvedTarget).catch(() => {});
+    }
+    await loadFromLocalDb(resolvedTarget || undefined);
   };
 
   const handleOpenLedgerAccount = (accountCode: string) => {
     setSelectedLedgerAccount(accountCode);
-    setActiveRoute('mayor');
+    handleNavigate('mayor', { pushHistory: true });
   };
+
+  const activePendingCount = pendingRecurrences.filter((p) => {
+    const st = String(p.estado || 'PENDIENTE').toUpperCase();
+    return st === 'PENDIENTE' || st === 'CONFIRMANDO';
+  }).length;
 
   if (phase === 'locked') {
     return (
@@ -423,14 +618,18 @@ const ContaKlassenApp: React.FC = () => {
   return (
     <AppShell
       activeRoute={activeRoute}
-      onNavigate={setActiveRoute}
+      canGoBack={routeHistory.length > 0}
+      onGoBack={handleGoBack}
+      onNavigate={handleNavigate}
       gestiones={gestiones}
       selectedGestion={selectedGestion}
       onSelectGestion={(g) => void handleSelectHeaderGestion(g)}
       tc={tc}
+      onOpenTcModal={() => setShowTcModal(true)}
       syncState={syncState}
       onManualSync={() => void triggerSync({ reason: 'manual' })}
       onLogout={() => void handleLogout()}
+      pendingCount={activePendingCount}
     >
       {activeRoute === 'inicio' && (
         <InicioView
@@ -441,7 +640,7 @@ const ContaKlassenApp: React.FC = () => {
           loading={false}
           error={null}
           onRetry={() => void triggerSync({ reason: 'manual' })}
-          onNavigate={setActiveRoute}
+          onNavigate={handleNavigate}
         />
       )}
 
@@ -450,12 +649,17 @@ const ContaKlassenApp: React.FC = () => {
           selectedGestion={selectedGestion}
           accounts={accounts}
           defaultTc={tc?.valor ?? null}
+          tcFecha={tc?.fecha}
+          persistedState={diarioFilterState}
+          onPersistedStateChange={setDiarioFilterState}
         />
       )}
 
       {activeRoute === 'resultados' && (
         <EstadoResultadosView
           selectedGestion={selectedGestion}
+          defaultTc={tc?.valor ?? null}
+          tcFecha={tc?.fecha}
           onOpenLedgerAccount={handleOpenLedgerAccount}
         />
       )}
@@ -464,12 +668,17 @@ const ContaKlassenApp: React.FC = () => {
         <BalanceGeneralView
           selectedGestion={selectedGestion}
           defaultTc={tc?.valor ?? null}
+          tcFecha={tc?.fecha}
           onOpenLedgerAccount={handleOpenLedgerAccount}
         />
       )}
 
       {activeRoute === 'mas' && (
-        <MasView onNavigate={setActiveRoute} onLogout={() => void handleLogout()} />
+        <MasView
+          onNavigate={handleNavigate}
+          onLogout={() => void handleLogout()}
+          pendingCount={activePendingCount}
+        />
       )}
 
       {activeRoute === 'mayor' && (
@@ -478,40 +687,88 @@ const ContaKlassenApp: React.FC = () => {
           accounts={accounts}
           selectedAccount={selectedLedgerAccount}
           defaultTc={tc?.valor ?? null}
+          tcFecha={tc?.fecha}
           onSelectAccount={setSelectedLedgerAccount}
         />
       )}
 
-      {activeRoute === 'cuentas' && (
-        <PlanCuentasView
-          accounts={accounts}
-          onOpenLedgerAccount={handleOpenLedgerAccount}
-        />
-      )}
+      <Suspense
+        fallback={
+          <div className="flex items-center justify-center py-16">
+            <div className="h-5 w-5 animate-spin rounded-full border-2 border-emerald-600 border-t-transparent" />
+          </div>
+        }
+      >
+        {activeRoute === 'cuentas' && (
+          <PlanCuentasView
+            accounts={accounts}
+            onOpenLedgerAccount={handleOpenLedgerAccount}
+          />
+        )}
 
-      {activeRoute === 'iglesia' && (
-        <IglesiaView
-          selectedGestion={selectedGestion}
-          activeGestion={activeGestion}
-          accounts={accounts}
-          defaultTc={tc?.valor ?? null}
-        />
-      )}
+        {activeRoute === 'iglesia' && (
+          <IglesiaView
+            selectedGestion={selectedGestion}
+            activeGestion={activeGestion}
+            accounts={accounts}
+            defaultTc={tc?.valor ?? null}
+            tcFecha={tc?.fecha}
+          />
+        )}
 
-      {activeRoute === 'conciliacion' && <ConciliacionView selectedGestion={activeGestion} />}
+        {activeRoute === 'conciliacion' && (
+          <ConciliacionView
+            selectedGestion={selectedGestion}
+            activeGestion={activeGestion}
+            accounts={accounts}
+            gestiones={gestiones}
+            defaultTc={tc?.valor ?? null}
+            tcFecha={tc?.fecha}
+          />
+        )}
 
-      {activeRoute === 'recurrentes' && <RecurrentesView selectedGestion={activeGestion} />}
+        {activeRoute === 'recurrentes' && (
+          <RecurrentesView
+            selectedGestion={selectedGestion || activeGestion}
+            accounts={accounts}
+            gestiones={gestiones}
+            defaultTc={tc?.valor ?? null}
+          />
+        )}
 
-      {activeRoute === 'reportes' && (
-        <ReportesView selectedGestion={selectedGestion} onNavigate={setActiveRoute} />
-      )}
+        {activeRoute === 'reportes' && (
+          <ReportesView
+            selectedGestion={selectedGestion}
+            activeGestion={activeGestion}
+            gestiones={gestiones}
+            defaultTc={tc?.valor ?? null}
+            tcFecha={tc?.fecha}
+            lastSyncAt={syncState.lastSyncAt}
+            onNavigate={handleNavigate}
+          />
+        )}
 
-      {activeRoute === 'ajustes' && (
-        <AjustesView
-          gestiones={gestiones}
-          selectedGestion={activeGestion}
-          onSelectGestion={(g) => void handleSelectActiveGestion(g)}
-          onLogout={() => void handleLogout()}
+        {activeRoute === 'ajustes' && (
+          <AjustesView
+            gestiones={gestiones}
+            selectedGestion={activeGestion}
+            onSelectGestion={(g) => void handleSelectActiveGestion(g)}
+            onGestionLifecycleComplete={handleGestionLifecycleComplete}
+            tc={tc}
+            tcMode={tcMode}
+            onOpenTcModal={() => setShowTcModal(true)}
+            onLogout={() => void handleLogout()}
+            appVersion={health.version}
+          />
+        )}
+      </Suspense>
+
+      {showTcModal && (
+        <TcUpdateModal
+          tc={tc}
+          tcMode={tcMode}
+          onClose={() => setShowTcModal(false)}
+          onApplied={() => void loadFromLocalDb(activeGestion || undefined)}
         />
       )}
     </AppShell>

@@ -4,6 +4,7 @@ import type {
   AsientoPreviewLine,
   AsientoPreviewResult,
   BalanceSheetData,
+  BcbQuoteInfo,
   ChurchObligationItem,
   ChurchRecordItem,
   ChurchSummaryData,
@@ -11,7 +12,12 @@ import type {
   ConciliacionItem,
   CurrencyCode,
   ExchangeRateInfo,
+  GestionCloseImpediment,
+  GestionClosePreviewData,
+  GestionCloseResultData,
+  GestionDeleteResultData,
   GestionItem,
+  GestionReopenResultData,
   HierarchyNode,
   HistoricoPreviewResult,
   HistoricoPreviewSnapshot,
@@ -24,12 +30,23 @@ import type {
   PendingRecurrentItem,
   PeriodSummaryData,
   PlantillaItem,
+  RecurrenteScheduleItem,
   RecurrentesBundleData,
   SyncEntityName,
+  TcApplyResult,
+  TcMode,
+  TcSimulationAccountItem,
+  TcSimulationResult,
   TrialBalanceData,
   TrialBalanceRow,
 } from '../types/accounting';
 import { parseIsoDateSafe, toNullableNumber } from '../utils/format';
+import {
+  normalizeAsientoTipo,
+  normalizeRecurrentFrequency,
+  parseRecurrentDatos,
+  summarizeDatosLineas,
+} from './recurrentesHelpers';
 
 function toBoolFlag(value: unknown): boolean | undefined {
   if (typeof value === 'boolean') return value;
@@ -120,20 +137,80 @@ export function normalizeGestiones(raw: unknown): GestionItem[] {
         const rawDisplay = getFieldCI(obj, 'Anio', 'Año', 'anio', 'year', 'Nombre', 'nombre', 'Gestion', 'gestion', 'id');
         const rawDisplayStr = rawDisplay !== undefined ? String(rawDisplay).trim() : '';
         if (!id && !rawDisplayStr) return null;
-        const estado = String(getFieldCI(obj, 'Estado', 'estado') ?? '').trim().toUpperCase();
+        const estadoRaw = String(getFieldCI(obj, 'Estado', 'estado') ?? '').trim().toUpperCase();
         const activaFlag = toBoolFlag(getFieldCI(obj, 'Activa', 'activa', 'Actual', 'actual', 'Es_Actual', 'Vigente'));
-        const cerradaFlag = toBoolFlag(getFieldCI(obj, 'Cerrada', 'cerrada')) ?? (estado === 'CERRADA' || estado === 'CLOSED');
+        const cerradaFlag =
+          toBoolFlag(getFieldCI(obj, 'Cerrada', 'cerrada')) ?? (estadoRaw === 'CERRADA' || estadoRaw === 'CLOSED');
+        const estado = estadoRaw || (cerradaFlag ? 'CERRADA' : 'ABIERTA');
         const fechaInicioRaw = getFieldCI(obj, 'Fecha_Inicio', 'fechaInicio', 'fecha_inicio');
         const fechaFinRaw = getFieldCI(obj, 'Fecha_Fin', 'fechaFin', 'fecha_fin');
+        const fechaCierreRaw = getFieldCI(obj, 'Fecha_Cierre', 'fechaCierre', 'fecha_cierre');
+        const tcCierreVal = toNullableNumber(
+          getFieldCI(
+            obj,
+            'TC_Cierre',
+            'tcCierre',
+            'tc_cierre',
+            'TC_Cierre_Aplicado',
+            'tcCierreAplicado',
+            'Tipo_Cambio_Cierre',
+            'tipoCambioCierre',
+            'TC_Fin',
+            'tcFin'
+          )
+        );
+        const resultadoAnualBs = toNullableNumber(
+          getFieldCI(
+            obj,
+            'Resultado_Anual_Bs',
+            'resultadoAnualBs',
+            'resultado_anual_bs',
+            'Resultado_Cierre_Bs',
+            'resultadoCierreBs',
+            'Resultado_Bs',
+            'resultadoBs'
+          )
+        );
+        const resultadoAnualUsd = toNullableNumber(
+          getFieldCI(
+            obj,
+            'Resultado_Anual_USD',
+            'Resultado_Anual_Usd',
+            'resultadoAnualUsd',
+            'resultado_anual_usd',
+            'Resultado_Cierre_USD',
+            'resultadoCierreUsd',
+            'Resultado_USD',
+            'resultadoUsd'
+          )
+        );
+        const asientoCierreRaw = getFieldCI(
+          obj,
+          'ID_Asiento_Cierre',
+          'asientoCierreId',
+          'Asiento_Cierre',
+          'asientoCierre'
+        );
         const finalId = id || rawDisplayStr;
+        const cleanName = cleanGestionDisplayName(rawDisplayStr, finalId);
+        const rawAnio = toNullableNumber(getFieldCI(obj, 'Anio', 'Año', 'anio', 'year'));
+        const anioMatch = cleanName.match(/\b(20\d{2}|19\d{2})\b/) || finalId.match(/\b(20\d{2}|19\d{2})\b/);
+        const anio = rawAnio !== null ? Math.trunc(rawAnio) : anioMatch ? Number(anioMatch[1]) : null;
         return {
           ...obj,
           id: finalId,
-          nombre: cleanGestionDisplayName(rawDisplayStr, finalId),
-          activa: activaFlag ?? estado === 'ACTIVA',
+          nombre: cleanName,
+          anio,
+          estado,
+          activa: activaFlag ?? estadoRaw === 'ACTIVA',
           cerrada: Boolean(cerradaFlag),
           fechaInicio: parseIsoDateSafe(fechaInicioRaw) || undefined,
           fechaFin: parseIsoDateSafe(fechaFinRaw) || undefined,
+          tcCierre: tcCierreVal !== null && tcCierreVal > 0 ? tcCierreVal : null,
+          resultadoAnualBs,
+          resultadoAnualUsd,
+          fechaCierre: parseIsoDateSafe(fechaCierreRaw) || undefined,
+          asientoCierreId: asientoCierreRaw !== undefined ? String(asientoCierreRaw).trim() : undefined,
         } as GestionItem;
       }
       return null;
@@ -174,6 +251,16 @@ export function normalizeAccounts(raw: unknown): AccountItem[] {
       const permiteFlag = toBoolFlag(getFieldCI(obj, 'Permite_Movimientos', 'permiteMovimientos', 'imputable'));
       const actualizarTcFlag = toBoolFlag(getFieldCI(obj, 'Actualizar_TC', 'actualizarTc', 'Actualiza_TC', 'actualizaTc'));
       const sujetoIglesiaFlag = toBoolFlag(getFieldCI(obj, 'Sujeto_Iglesia', 'sujetoIglesia', 'sujeto_iglesia'));
+      const descontarBaseIglesiaFlag = toBoolFlag(
+        getFieldCI(
+          obj,
+          'Descontar_Base_Iglesia',
+          'descontarBaseIglesia',
+          'descontar_base_iglesia',
+          'Descuenta_Base_Iglesia',
+          'descuentaBaseIglesia'
+        )
+      );
       const esDispFlag = toBoolFlag(getFieldCI(obj, 'Es_Disponibilidad', 'esDisponibilidad', 'es_disponibilidad'));
       const favoritoFlag = toBoolFlag(getFieldCI(obj, 'Favorito', 'favorito'));
       const activoFlag = toBoolFlag(getFieldCI(obj, 'Activo', 'activo', 'Activa', 'activa'));
@@ -206,6 +293,7 @@ export function normalizeAccounts(raw: unknown): AccountItem[] {
         esGrupo,
         actualizarTc: actualizarTcFlag ?? false,
         sujetoIglesia: sujetoIglesiaFlag ?? false,
+        descontarBaseIglesia: descontarBaseIglesiaFlag ?? false,
         esDisponibilidad: esDispFlag ?? false,
         permiteMovimientos,
         favorito: favoritoFlag ?? false,
@@ -215,6 +303,56 @@ export function normalizeAccounts(raw: unknown): AccountItem[] {
       } as AccountItem;
     })
     .filter((x): x is AccountItem => x !== null);
+}
+
+export function normalizeTcMode(raw: unknown): TcMode | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const norm = raw
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!norm) return undefined;
+  if (norm === 'AUTOMATICO' || norm === 'AUTO' || norm === 'AUTOMATIC') return 'AUTOMATICO';
+  if (norm === 'MANUAL' || norm === 'CONFIRMACION' || norm === 'CONFIRMATION') return 'MANUAL';
+  return undefined;
+}
+
+export function extractTcModeFromConfig(config: Record<string, unknown> | unknown[] | null): TcMode {
+  if (!config || typeof config !== 'object') return 'MANUAL';
+  if (Array.isArray(config)) {
+    for (const item of config) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const k = String(getFieldCI(r, 'Clave', 'clave', 'Key', 'key', 'Parametro', 'parametro', 'Nombre', 'nombre') ?? '').toLowerCase();
+      if (k && (k.includes('modo') || k.includes('mode')) && (k.includes('tc') || k.includes('cambio') || k.includes('bcb'))) {
+        const v = getFieldCI(r, 'Valor', 'valor', 'Value', 'value');
+        const mode = normalizeTcMode(v);
+        if (mode) return mode;
+      }
+    }
+    return 'MANUAL';
+  }
+  const direct = normalizeTcMode(
+    getFieldCI(
+      config,
+      'modoTc',
+      'Modo_TC',
+      'modo_tc',
+      'tcModo',
+      'TC_Modo',
+      'tc_modo',
+      'modalidadTc',
+      'Modalidad_TC',
+      'modoActualizacionTc',
+      'Modo_Actualizacion_TC',
+      'modo',
+      'Modo',
+      'modalidad',
+      'Modalidad'
+    )
+  );
+  return direct ?? 'MANUAL';
 }
 
 export function normalizeTc(raw: unknown): ExchangeRateInfo | null {
@@ -227,13 +365,18 @@ export function normalizeTc(raw: unknown): ExchangeRateInfo | null {
     return null;
   }
   if (raw && typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>;
+    let obj = raw as Record<string, unknown>;
+    if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) {
+      obj = obj.data as Record<string, unknown>;
+    }
     const rawVal = getFieldCI(
       obj,
       'valor',
       'Valor',
       'tc',
       'TC',
+      'TC_Aplicado',
+      'tcAplicado',
       'TC_Vigente',
       'tcVigente',
       'tc_vigente',
@@ -267,6 +410,9 @@ export function normalizeTc(raw: unknown): ExchangeRateInfo | null {
       'fechaVigencia',
       'Fecha_TC',
       'fechaTc',
+      'fecha_tc',
+      'Fecha_Aplicado',
+      'fechaAplicado',
       'date',
       'Updated_At',
       'updatedAt',
@@ -274,15 +420,30 @@ export function normalizeTc(raw: unknown): ExchangeRateInfo | null {
       'createdAt'
     );
     const rawFuente = getFieldCI(obj, 'Fuente', 'fuente', 'Origen', 'origen', 'Observacion', 'observacion');
+    const modo = normalizeTcMode(
+      getFieldCI(
+        obj,
+        'modo',
+        'Modo',
+        'modalidad',
+        'Modalidad',
+        'modoTc',
+        'Modo_TC',
+        'tcModo',
+        'TC_Modo',
+        'modoActualizacion'
+      )
+    );
     const fechaStr =
       parseIsoDateSafe(rawFecha) ||
       (rawFecha !== undefined ? String(rawFecha).trim() : undefined);
-    if ((val === null || val <= 0) && !fechaStr) return null;
+    if ((val === null || val <= 0) && !fechaStr && !modo) return null;
     return {
       ...obj,
       valor: val !== null && val > 0 ? val : null,
       fecha: fechaStr,
       fuente: rawFuente !== undefined ? String(rawFuente).trim() : undefined,
+      ...(modo ? { modo } : {}),
     };
   }
   return null;
@@ -513,6 +674,15 @@ export function normalizeIncomeStatement(raw: unknown): IncomeStatementData | nu
     totalGastosUsd: toNullableNumber(d.totalGastosUsd),
     resultadoBs: toNullableNumber(d.resultadoBs),
     resultadoUsd: toNullableNumber(d.resultadoUsd),
+    regularizacionHistoricaBs: toNullableNumber(
+      getFieldCI(d, 'regularizacionHistoricaBs', 'ajusteRedondeoHistoricoBs')
+    ),
+    regularizacionHistoricaUsd: toNullableNumber(
+      getFieldCI(d, 'regularizacionHistoricaUsd', 'ajusteRedondeoHistoricoUsd')
+    ),
+    tcUtilizado: toNullableNumber(
+      getFieldCI(d, 'tcUtilizado', 'tcCierre', 'TC_Cierre', 'tcValoracion', 'tc', 'tipoCambio')
+    ),
   };
 }
 
@@ -544,6 +714,28 @@ export function normalizeBalanceSheet(raw: unknown): BalanceSheetData | null {
     totalPasivosPatrimonioUsd: toNullableNumber(d.totalPasivosPatrimonioUsd),
     diferenciaCuadreBs: toNullableNumber(d.diferenciaCuadreBs),
     diferenciaCuadreUsd: toNullableNumber(d.diferenciaCuadreUsd),
+    diferenciaContableRealBs: toNullableNumber(
+      getFieldCI(d, 'diferenciaContableRealBs', 'diferenciaRealBs', 'diferenciaContableBs')
+    ),
+    diferenciaContableRealUsd: toNullableNumber(
+      getFieldCI(d, 'diferenciaContableRealUsd', 'diferenciaRealUsd', 'diferenciaContableUsd')
+    ),
+    redondeoPresentacionBs: toNullableNumber(
+      getFieldCI(d, 'redondeoPresentacionBs', 'diferenciaRedondeoPresentacionBs', 'redondeoBs')
+    ),
+    redondeoPresentacionUsd: toNullableNumber(
+      getFieldCI(d, 'redondeoPresentacionUsd', 'diferenciaRedondeoPresentacionUsd', 'redondeoUsd')
+    ),
+    redondeoActivosBs: toNullableNumber(getFieldCI(d, 'redondeoActivosBs')),
+    redondeoPasivosBs: toNullableNumber(getFieldCI(d, 'redondeoPasivosBs')),
+    redondeoPatrimonioBs: toNullableNumber(getFieldCI(d, 'redondeoPatrimonioBs')),
+    redondeoResultadosBs: toNullableNumber(getFieldCI(d, 'redondeoResultadosBs')),
+    regularizacionHistoricaBs: toNullableNumber(
+      getFieldCI(d, 'regularizacionHistoricaBs', 'ajusteRedondeoHistoricoBs')
+    ),
+    regularizacionHistoricaUsd: toNullableNumber(
+      getFieldCI(d, 'regularizacionHistoricaUsd', 'ajusteRedondeoHistoricoUsd')
+    ),
     tcUtilizado: toNullableNumber(d.tcUtilizado ?? d.tcValoracion ?? d.tc ?? d.tipoCambio),
   };
 }
@@ -576,6 +768,7 @@ export function normalizeLedgerData(raw: unknown): LedgerData | null {
         const idRaw = getFieldCI(r, 'ID_Movimiento', 'idMovimiento', 'id');
         const glosa1Raw = getFieldCI(r, 'glosa1', 'Glosa_1', 'glosa_1', 'Glosa', 'glosa');
         const glosa2Raw = getFieldCI(r, 'glosa2', 'Glosa_2', 'glosa_2');
+        const origenRaw = getFieldCI(r, 'Origen', 'origen', 'Subtipo', 'subtipo');
         return {
           id: idRaw !== undefined ? String(idRaw) : undefined,
           asientoId: asientoIdRaw !== undefined ? String(asientoIdRaw) : undefined,
@@ -592,6 +785,7 @@ export function normalizeLedgerData(raw: unknown): LedgerData | null {
             getFieldCI(r, 'saldoBs', 'saldo_bs', 'saldoContableBs', 'saldoHistoricoBs')
           ),
           saldoHoyBs: toNullableNumber(getFieldCI(r, 'saldoHoyBs', 'saldo_hoy_bs')),
+          origen: origenRaw !== undefined ? String(origenRaw).trim().toUpperCase() : undefined,
         };
       })
     : [];
@@ -603,6 +797,9 @@ export function normalizeLedgerData(raw: unknown): LedgerData | null {
     saldoFinalUsd: toNullableNumber(d.saldoFinalUsd ?? d.saldo_final_usd),
     saldoHistoricoBs: toNullableNumber(d.saldoHistoricoBs ?? d.saldo_historico_bs),
     diferenciaCambioBs: toNullableNumber(d.diferenciaCambioBs ?? d.diferencia_cambio_bs),
+    tcUtilizado: toNullableNumber(
+      getFieldCI(d, 'tcUtilizado', 'tcCierre', 'TC_Cierre', 'tcValoracion', 'tc', 'tipoCambio')
+    ),
     movimientos,
   };
 }
@@ -681,30 +878,68 @@ export function normalizeChurchSummary(raw: unknown, gestionFallback = ''): Chur
   );
   const descuentos = pickNestedBsUsd(
     d,
-    ['descuentosBaseBs', 'descuentos_base_bs', 'descuentosBs', 'deduccionesBaseBs', 'descuentoBaseBs', 'gastosDeduciblesBs'],
-    ['descuentosBaseUsd', 'descuentos_base_usd', 'descuentosUsd', 'deduccionesBaseUsd', 'descuentoBaseUsd', 'gastosDeduciblesUsd'],
-    ['descuentosBase', 'descuentos_base', 'descuentos']
+    [
+      'descuentosBaseBs',
+      'descuentos_base_bs',
+      'deduccionesBs',
+      'deducciones_bs',
+      'deduccionesBaseBs',
+      'descuentosBs',
+      'descuentoBaseBs',
+      'gastosDeduciblesBs',
+    ],
+    [
+      'descuentosBaseUsd',
+      'descuentos_base_usd',
+      'deduccionesUsd',
+      'deducciones_usd',
+      'deduccionesBaseUsd',
+      'descuentosUsd',
+      'descuentoBaseUsd',
+      'gastosDeduciblesUsd',
+    ],
+    ['descuentosBase', 'descuentos_base', 'deducciones', 'descuentos']
   );
   const base = pickNestedBsUsd(
     d,
-    ['baseCalculoBs', 'base_calculo_bs', 'baseBs'],
-    ['baseCalculoUsd', 'base_calculo_usd', 'baseUsd'],
-    ['baseCalculo', 'base_calculo', 'base']
+    ['baseCalculoBs', 'base_calculo_bs', 'base10Bs', 'baseDiezmoBs', 'baseBs'],
+    ['baseCalculoUsd', 'base_calculo_usd', 'base10Usd', 'baseDiezmoUsd', 'baseUsd'],
+    ['baseCalculo', 'base_calculo', 'base10', 'base']
   );
-  const baseCalculoBs = base.bs ?? (ingresos.bs !== null ? Math.round((ingresos.bs - (descuentos.bs ?? 0)) * 100) / 100 : null);
-  const baseCalculoUsd = base.usd ?? (ingresos.usd !== null ? Math.round((ingresos.usd - (descuentos.usd ?? 0)) * 100) / 100 : null);
+  const baseCalculoBs = base.bs ?? (ingresos.bs !== null ? Math.round(Math.max(0, ingresos.bs - (descuentos.bs ?? 0)) * 100) / 100 : null);
+  const baseCalculoUsd = base.usd ?? (ingresos.usd !== null ? Math.round(Math.max(0, ingresos.usd - (descuentos.usd ?? 0)) * 100) / 100 : null);
 
   const calcHist = pickNestedBsUsd(
     d,
-    ['calculadoHistoricoBs', 'importeCalculadoBs', 'diezmoCalculadoBs', 'calculadoBs', 'correspondienteBs'],
-    ['calculadoHistoricoUsd', 'importeCalculadoUsd', 'diezmoCalculadoUsd', 'calculadoUsd', 'correspondienteUsd'],
+    ['calculadoHistoricoBs', 'importeCalculadoBs', 'diezmoCalculadoBs', 'iglesia10Bs', 'calculadoBs', 'correspondienteBs'],
+    ['calculadoHistoricoUsd', 'importeCalculadoUsd', 'diezmoCalculadoUsd', 'iglesia10Usd', 'calculadoUsd', 'correspondienteUsd'],
     ['calculadoHistorico', 'calculado']
   );
   const recHist = pickNestedBsUsd(
     d,
-    ['reconocidoHistoricoBs', 'importeReconocidoBs', 'reconocidoBs', 'saldoReconocidoBs'],
-    ['reconocidoHistoricoUsd', 'importeReconocidoUsd', 'reconocidoUsd', 'saldoReconocidoUsd'],
-    ['reconocidoHistorico', 'reconocido']
+    [
+      'reconocidoHistoricoBs',
+      'reconocido_historico_bs',
+      'reconocimientoHistoricoBs',
+      'reconocimiento_historico_bs',
+      'importeReconocidoBs',
+      'reconocidoContableBs',
+      'reconocimientoBs',
+      'reconocidoBs',
+      'saldoReconocidoBs',
+    ],
+    [
+      'reconocidoHistoricoUsd',
+      'reconocido_historico_usd',
+      'reconocimientoHistoricoUsd',
+      'reconocimiento_historico_usd',
+      'importeReconocidoUsd',
+      'reconocidoContableUsd',
+      'reconocimientoUsd',
+      'reconocidoUsd',
+      'saldoReconocidoUsd',
+    ],
+    ['reconocidoHistorico', 'reconocimientoHistorico', 'reconocimiento', 'reconocido']
   );
 
   const rawDiffBs = toNullableNumber(
@@ -728,9 +963,31 @@ export function normalizeChurchSummary(raw: unknown, gestionFallback = ''): Chur
 
   const debo = pickNestedBsUsd(
     d,
-    ['deboEntregarBs', 'debo_entregar_bs', 'diezmoCalculadoBs', 'calculadoBs', 'correspondienteBs'],
-    ['deboEntregarUsd', 'debo_entregar_usd', 'diezmoCalculadoUsd', 'calculadoUsd', 'correspondienteUsd'],
-    ['deboEntregar', 'debo_entregar', 'diezmoCalculado']
+    [
+      'deboEntregarBs',
+      'debo_entregar_bs',
+      'diezmoCalculadoBs',
+      'iglesia10Bs',
+      'diezmo10Bs',
+      'diezmoBs',
+      'obligacionBs',
+      'obligacionGeneradaBs',
+      'calculadoBs',
+      'correspondienteBs',
+    ],
+    [
+      'deboEntregarUsd',
+      'debo_entregar_usd',
+      'diezmoCalculadoUsd',
+      'iglesia10Usd',
+      'diezmo10Usd',
+      'diezmoUsd',
+      'obligacionUsd',
+      'obligacionGeneradaUsd',
+      'calculadoUsd',
+      'correspondienteUsd',
+    ],
+    ['deboEntregar', 'debo_entregar', 'diezmoCalculado', 'iglesia10']
   );
 
   // Never conflate reconocidoHistorico with money actually paid/delivered
@@ -748,19 +1005,87 @@ export function normalizeChurchSummary(raw: unknown, gestionFallback = ''): Chur
     ['transferidoPasivo', 'transferido_pasivo']
   );
 
+  const ajusteAnterior = pickNestedBsUsd(
+    d,
+    [
+      'ajusteGestionesAnterioresBs',
+      'ajuste_gestiones_anteriores_bs',
+      'ajustesGestionesAnterioresBs',
+      'diferenciaAnteriorBs',
+      'diferencia_anterior_bs',
+      'ajusteAnteriorBs',
+      'ajusteReaperturaBs',
+      'ajusteDiferenciaAnteriorBs',
+    ],
+    [
+      'ajusteGestionesAnterioresUsd',
+      'ajuste_gestiones_anteriores_usd',
+      'ajustesGestionesAnterioresUsd',
+      'diferenciaAnteriorUsd',
+      'diferencia_anterior_usd',
+      'ajusteAnteriorUsd',
+      'ajusteReaperturaUsd',
+      'ajusteDiferenciaAnteriorUsd',
+    ],
+    ['ajusteGestionesAnteriores', 'ajustesGestionesAnteriores', 'diferenciaAnterior', 'ajusteAnterior']
+  );
+
+  const saldoFavor = pickNestedBsUsd(
+    d,
+    ['saldoFavorBs', 'saldo_favor_bs', 'saldoAFavorBs', 'saldo_a_favor_bs', 'creditoFavorBs'],
+    ['saldoFavorUsd', 'saldo_favor_usd', 'saldoAFavorUsd', 'saldo_a_favor_usd', 'creditoFavorUsd'],
+    ['saldoFavor', 'saldoAFavor']
+  );
+
+  const saldoFirmado = pickNestedBsUsd(
+    d,
+    ['saldoFirmadoBs', 'saldo_firmado_bs', 'saldoConSignoBs', 'saldoNetoBs'],
+    ['saldoFirmadoUsd', 'saldo_firmado_usd', 'saldoConSignoUsd', 'saldoNetoUsd'],
+    ['saldoFirmado']
+  );
+
   // Strictly respect pendienteBs / quedaPorEntregarBs returned by backend
   const queda = pickNestedBsUsd(
     d,
-    ['quedaPorEntregarBs', 'queda_por_entregar_bs', 'pendienteGestionBs', 'pendienteBs', 'saldoBs'],
-    ['quedaPorEntregarUsd', 'queda_por_entregar_usd', 'pendienteGestionUsd', 'pendienteUsd', 'saldoUsd'],
-    ['quedaPorEntregar', 'queda_por_entregar', 'pendiente']
+    [
+      'quedaPorEntregarBs',
+      'queda_por_entregar_bs',
+      'pendienteGestionBs',
+      'pendienteGestionActualBs',
+      'pendienteActualBs',
+      'pendienteBs',
+      'saldoBs',
+    ],
+    [
+      'quedaPorEntregarUsd',
+      'queda_por_entregar_usd',
+      'pendienteGestionUsd',
+      'pendienteGestionActualUsd',
+      'pendienteActualUsd',
+      'pendienteUsd',
+      'saldoUsd',
+    ],
+    ['quedaPorEntregar', 'queda_por_entregar', 'pendienteGestion', 'pendiente']
   );
   const pendienteDirect = pickNestedBsUsd(
     d,
-    ['pendienteBs', 'quedaPorEntregarBs', 'pendienteGestionBs', 'saldoBs'],
-    ['pendienteUsd', 'quedaPorEntregarUsd', 'pendienteGestionUsd', 'saldoUsd'],
+    ['pendienteBs', 'quedaPorEntregarBs', 'pendienteGestionBs', 'pendienteGestionActualBs', 'pendienteActualBs', 'saldoBs'],
+    ['pendienteUsd', 'quedaPorEntregarUsd', 'pendienteGestionUsd', 'pendienteGestionActualUsd', 'pendienteActualUsd', 'saldoUsd'],
     ['pendiente', 'quedaPorEntregar']
   );
+
+  const effectiveSaldoFavorBs =
+    saldoFavor.bs !== null
+      ? Math.max(0, saldoFavor.bs)
+      : saldoFirmado.bs !== null && saldoFirmado.bs < -0.004
+        ? Math.round(Math.abs(saldoFirmado.bs) * 100) / 100
+        : null;
+  const effectiveSaldoFavorUsd =
+    saldoFavor.usd !== null
+      ? Math.max(0, saldoFavor.usd)
+      : saldoFirmado.usd !== null && saldoFirmado.usd < -0.004
+        ? Math.round(Math.abs(saldoFirmado.usd) * 100) / 100
+        : null;
 
   const pagosAnt = pickNestedBsUsd(
     d,
@@ -770,16 +1095,31 @@ export function normalizeChurchSummary(raw: unknown, gestionFallback = ''): Chur
   );
   const saldoHist = pickNestedBsUsd(
     d,
-    ['saldoHistoricoBs', 'pendienteHistoricoBs', 'saldoHistoricoHasta2025Bs'],
-    ['saldoHistoricoUsd', 'pendienteHistoricoUsd', 'saldoHistoricoHasta2025Usd'],
-    ['saldoHistorico']
+    [
+      'saldoHistoricoBs',
+      'pendienteHistoricoBs',
+      'pendienteGestionesAnterioresBs',
+      'pendienteAnteriorBs',
+      'saldoHistoricoHasta2025Bs',
+    ],
+    [
+      'saldoHistoricoUsd',
+      'pendienteHistoricoUsd',
+      'pendienteGestionesAnterioresUsd',
+      'pendienteAnteriorUsd',
+      'saldoHistoricoHasta2025Usd',
+    ],
+    ['saldoHistorico', 'pendienteGestionesAnteriores']
   );
   const pendTotal = pickNestedBsUsd(
     d,
-    ['pendienteTotalBs', 'totalPendienteBs'],
-    ['pendienteTotalUsd', 'totalPendienteUsd'],
-    ['pendienteTotal', 'totalPendiente']
+    ['pendienteTotalBs', 'totalPendienteBs', 'totalPorPagarBs', 'totalPagarBs'],
+    ['pendienteTotalUsd', 'totalPendienteUsd', 'totalPorPagarUsd', 'totalPagarUsd'],
+    ['pendienteTotal', 'totalPendiente', 'totalPorPagar']
   );
+  const rawVerifiedAt = getFieldCI(d, 'verifiedAt', 'verificadoEn', 'fechaVerificacion', 'fechaServidor');
+  const verifiedAt =
+    typeof rawVerifiedAt === 'string' && rawVerifiedAt.trim() ? rawVerifiedAt.trim() : null;
 
   const hasAnyNumeric = [
     ingresos.bs,
@@ -788,6 +1128,9 @@ export function normalizeChurchSummary(raw: unknown, gestionFallback = ''): Chur
     debo.bs,
     pagadoEfectivo.bs,
     transferido.bs,
+    ajusteAnterior.bs,
+    effectiveSaldoFavorBs,
+    saldoFirmado.bs,
     queda.bs,
     pendienteDirect.bs,
     calcHist.bs,
@@ -815,6 +1158,12 @@ export function normalizeChurchSummary(raw: unknown, gestionFallback = ''): Chur
     aportadoUsd: pagadoEfectivo.usd,
     transferidoPasivoBs: transferido.bs,
     transferidoPasivoUsd: transferido.usd,
+    ajusteGestionesAnterioresBs: ajusteAnterior.bs,
+    ajusteGestionesAnterioresUsd: ajusteAnterior.usd,
+    saldoFavorBs: effectiveSaldoFavorBs,
+    saldoFavorUsd: effectiveSaldoFavorUsd,
+    saldoFirmadoBs: saldoFirmado.bs,
+    saldoFirmadoUsd: saldoFirmado.usd,
     quedaPorEntregarBs: queda.bs,
     quedaPorEntregarUsd: queda.usd,
     pendienteBs: pendienteDirect.bs,
@@ -833,6 +1182,7 @@ export function normalizeChurchSummary(raw: unknown, gestionFallback = ''): Chur
     saldoHistoricoUsd: saldoHist.usd,
     pendienteTotalBs: pendTotal.bs,
     pendienteTotalUsd: pendTotal.usd,
+    verifiedAt,
     detalle: Array.isArray(d.detalle) ? (d.detalle as Array<Record<string, unknown>>) : undefined,
   };
 }
@@ -848,6 +1198,16 @@ export function classifyChurchRecord(r: Record<string, unknown>): ChurchRecordIt
     rawType.includes('saldo_historico')
   ) {
     return 'reconocimiento_historico';
+  }
+
+  if (
+    rawType.includes('ajuste') ||
+    rawType.includes('reapertura') ||
+    rawType.includes('diferencia_anterior') ||
+    glosa.includes('ajuste de gestiones anteriores') ||
+    glosa.includes('ajuste gestion anterior')
+  ) {
+    return 'ajuste_anterior';
   }
 
   const isPriorPayment =
@@ -898,8 +1258,46 @@ export function normalizeChurchRecords(raw: unknown, gestionFallback = ''): Chur
       if (!item || typeof item !== 'object') return null;
       const r = item as Record<string, unknown>;
       const id = String(r.id ?? r.ID ?? r.ID_Iglesia ?? r.idIglesia ?? `${gestionFallback || 'g'}_igl_${idx}`);
-      const gestion = String(r.gestion ?? r.Gestion ?? r.ID_Gestion ?? r.idGestion ?? gestionFallback ?? '').trim();
       const categoria = classifyChurchRecord(r);
+      const rawGestionRegistro = getFieldCI(
+        r,
+        'ID_Gestion_Registro',
+        'idGestionRegistro',
+        'gestionRegistro',
+        'Gestion_Registro'
+      );
+      const gestionRegistro =
+        rawGestionRegistro !== undefined && rawGestionRegistro !== null
+          ? String(rawGestionRegistro).trim()
+          : '';
+      const rawBaseGestion = String(r.gestion ?? r.Gestion ?? r.ID_Gestion ?? r.idGestion ?? '').trim();
+      const rawGestionOrigen = getFieldCI(
+        r,
+        'ID_Gestion_Origen',
+        'idGestionOrigen',
+        'gestionOrigen',
+        'Gestion_Origen'
+      );
+      const gestionOrigenExplicit =
+        rawGestionOrigen !== undefined && rawGestionOrigen !== null
+          ? String(rawGestionOrigen).trim()
+          : '';
+      // For AJUSTE_GESTION_ANTERIOR, associate the record with its destination fiscal year
+      // (ID_Gestion_Registro) while preserving the origin fiscal year in gestionOrigen.
+      // For RECONOCIMIENTO_HISTORICO, preserve the fiscal year of recognition (ID_Gestion /
+      // ID_Gestion_Origen) even if recorded later in another gestion (ID_Gestion_Registro).
+      const gestion =
+        categoria === 'reconocimiento_historico'
+          ? rawBaseGestion || gestionOrigenExplicit || gestionRegistro || String(gestionFallback ?? '').trim()
+          : gestionRegistro || rawBaseGestion || String(gestionFallback ?? '').trim();
+      const gestionOrigen =
+        gestionOrigenExplicit ||
+        (categoria !== 'reconocimiento_historico' &&
+        gestionRegistro &&
+        rawBaseGestion &&
+        rawBaseGestion !== gestionRegistro
+          ? rawBaseGestion
+          : '');
       const fecha =
         getDateIsoCI(r, 'Fecha_Contable', 'fechaContable', 'fecha_contable', 'Fecha', 'fecha') || undefined;
       const oblRaw = r.obligacionId ?? r.ID_Obligacion ?? r.idObligacion;
@@ -907,6 +1305,7 @@ export function normalizeChurchRecords(raw: unknown, gestionFallback = ''): Chur
         ...r,
         id,
         gestion: gestion || undefined,
+        gestionRegistro: gestionRegistro || undefined,
         fecha,
         tipo: typeof (r.tipo ?? r.Tipo) === 'string' ? String(r.tipo ?? r.Tipo) : undefined,
         categoria,
@@ -917,21 +1316,73 @@ export function normalizeChurchRecords(raw: unknown, gestionFallback = ''): Chur
         glosa: typeof (r.glosa ?? r.Glosa ?? r.glosa1 ?? r.Glosa1) === 'string'
           ? String(r.glosa ?? r.Glosa ?? r.glosa1 ?? r.Glosa1)
           : undefined,
-        montoBs: toNullableNumber(r.montoBs ?? r.Monto_Bs ?? r.importeBs ?? r.Importe_Bs ?? r.bs ?? r.Bs),
-        montoUsd: toNullableNumber(r.montoUsd ?? r.Monto_USD ?? r.importeUsd ?? r.Importe_USD ?? r.usd ?? r.USD),
+        montoBs: toNullableNumber(
+          r.montoBs ??
+            r.Monto_Bs ??
+            r.importeBs ??
+            r.Importe_Bs ??
+            r.diferenciaAnteriorBs ??
+            r.Diferencia_Anterior_Bs ??
+            r.ajusteBs ??
+            r.Ajuste_Bs ??
+            r.bs ??
+            r.Bs
+        ),
+        montoUsd: toNullableNumber(
+          r.montoUsd ??
+            r.Monto_USD ??
+            r.importeUsd ??
+            r.Importe_USD ??
+            r.diferenciaAnteriorUsd ??
+            r.Diferencia_Anterior_USD ??
+            r.ajusteUsd ??
+            r.Ajuste_USD ??
+            r.usd ??
+            r.USD
+        ),
         baseBs: toNullableNumber(r.baseBs ?? r.Base_Bs ?? r.baseCalculoBs),
         baseUsd: toNullableNumber(r.baseUsd ?? r.Base_USD ?? r.baseCalculoUsd),
         estado: typeof (r.estado ?? r.Estado) === 'string' ? String(r.estado ?? r.Estado) : undefined,
-        gestionOrigen:
-          r.gestionOrigen !== undefined || r.Gestion_Origen !== undefined
-            ? String(r.gestionOrigen ?? r.Gestion_Origen)
-            : undefined,
+        gestionOrigen: gestionOrigen || undefined,
         obligacionId: typeof oblRaw === 'string' && oblRaw.trim() ? oblRaw.trim() : undefined,
         esPagoAnterior: categoria === 'pago_anterior',
         esTransferenciaPasivo: categoria === 'transferencia_pasivo',
       } as ChurchRecordItem;
     })
     .filter((x): x is ChurchRecordItem => x !== null);
+}
+
+export function stripAccountCodePrefix(
+  rawName: string,
+  codigo?: string,
+  cuentaId?: string
+): string {
+  let clean = (rawName || '').trim();
+  if (!clean) return clean;
+  const prefixes = [codigo, cuentaId]
+    .map((p) => (p || '').trim())
+    .filter((p, idx, arr) => Boolean(p) && arr.indexOf(p) === idx)
+    .sort((a, b) => b.length - a.length);
+
+  let stripped = false;
+  for (const prefix of prefixes) {
+    if (clean.length <= prefix.length) continue;
+    if (clean.slice(0, prefix.length).toUpperCase() === prefix.toUpperCase()) {
+      const rest = clean.slice(prefix.length).replace(/^[\s\-–—:·|]+/, '').trim();
+      if (rest) {
+        clean = rest;
+        stripped = true;
+        break;
+      }
+    }
+  }
+  if (!stripped) {
+    const codeMatch = clean.match(/^(?:\d+(?:\.\d+)+|\d{3,}|[A-Z]\d{2,4})\s*[—–\-·|:]\s+(.+)$/);
+    if (codeMatch && codeMatch[1].trim()) {
+      clean = codeMatch[1].trim();
+    }
+  }
+  return clean;
 }
 
 export function normalizeTrialBalance(raw: unknown): TrialBalanceData | null {
@@ -946,10 +1397,36 @@ export function normalizeTrialBalance(raw: unknown): TrialBalanceData | null {
     .map((item) => {
       if (!item || typeof item !== 'object') return null;
       const r = item as Record<string, unknown>;
+      const cuentaId =
+        r.id !== undefined || r.ID_Cuenta !== undefined || r.cuentaId !== undefined
+          ? String(r.cuentaId ?? r.ID_Cuenta ?? r.id)
+          : undefined;
+      const codigo = String(r.codigo ?? r.Codigo ?? r.cuentaCodigo ?? '').trim();
+      const rawNombreEs =
+        typeof (r.nombreEs ?? r.Nombre_ES) === 'string'
+          ? String(r.nombreEs ?? r.Nombre_ES).trim()
+          : '';
+      const rawNombreDe =
+        typeof (r.nombreDe ?? r.Nombre_DE) === 'string'
+          ? String(r.nombreDe ?? r.Nombre_DE).trim()
+          : '';
+      const rawNombre = String(
+        rawNombreEs || r.nombre || r.Nombre || r.cuenta || rawNombreDe || '—'
+      );
+      const cleanNombre = stripAccountCodePrefix(rawNombre, codigo, cuentaId) || rawNombre;
+      const cleanEs = rawNombreEs
+        ? stripAccountCodePrefix(rawNombreEs, codigo, cuentaId) || rawNombreEs
+        : undefined;
+      const cleanDe = rawNombreDe
+        ? stripAccountCodePrefix(rawNombreDe, codigo, cuentaId) || rawNombreDe
+        : undefined;
+
       return {
-        cuentaId: r.id !== undefined || r.ID_Cuenta !== undefined ? String(r.id ?? r.ID_Cuenta) : undefined,
-        codigo: String(r.codigo ?? r.Codigo ?? r.cuentaCodigo ?? ''),
-        nombre: String(r.nombre ?? r.Nombre ?? r.cuenta ?? '—'),
+        cuentaId,
+        codigo,
+        nombre: cleanNombre,
+        nombreEs: cleanEs,
+        nombreDe: cleanDe,
         tipo: typeof r.tipo === 'string' ? r.tipo : undefined,
         moneda: typeof r.moneda === 'string' ? r.moneda : undefined,
         debeBs: toNullableNumber(r.debeBs ?? r.debe_bs) ?? 0,
@@ -1046,10 +1523,44 @@ export function extractSyncRecordIndexes(
     'Fecha',
     'fechaCorte',
     'Fecha_Corte',
+    'fechaHasta',
+    'Fecha_Hasta',
     'proximaFecha',
     'date'
   );
-  const gestion = str('gestion', 'Gestion', 'ID_Gestion', 'idGestion', 'periodo', 'Periodo');
+  const churchCategoria = entidad === 'iglesia' ? classifyChurchRecord(datos) : null;
+  const gestion =
+    entidad === 'iglesia'
+      ? churchCategoria === 'reconocimiento_historico'
+        ? str(
+            'gestion',
+            'Gestion',
+            'ID_Gestion',
+            'idGestion',
+            'ID_Gestion_Origen',
+            'idGestionOrigen',
+            'gestionOrigen',
+            'Gestion_Origen',
+            'ID_Gestion_Registro',
+            'idGestionRegistro',
+            'gestionRegistro',
+            'Gestion_Registro',
+            'periodo',
+            'Periodo'
+          )
+        : str(
+            'ID_Gestion_Registro',
+            'idGestionRegistro',
+            'gestionRegistro',
+            'Gestion_Registro',
+            'gestion',
+            'Gestion',
+            'ID_Gestion',
+            'idGestion',
+            'periodo',
+            'Periodo'
+          )
+      : str('gestion', 'Gestion', 'ID_Gestion', 'idGestion', 'periodo', 'Periodo');
 
   let asientoId = str('ID_Asiento', 'idAsiento', 'asientoId', 'asiento_id', 'nroAsiento');
   if (entidad === 'asientos' && !asientoId) {
@@ -1192,16 +1703,84 @@ export function normalizeChurchObligations(
 
     const calculado = pickNestedBsUsd(
       r,
-      ['calculadoBs', 'importeCalculadoBs', 'diezmoCalculadoBs', 'obligacionBs', 'montoBs'],
-      ['calculadoUsd', 'importeCalculadoUsd', 'diezmoCalculadoUsd', 'obligacionUsd', 'montoUsd'],
-      ['calculado']
+      ['calculadoBs', 'calculadoHistoricoBs', 'importeCalculadoBs', 'diezmoCalculadoBs', 'obligacionBs', 'montoBs'],
+      ['calculadoUsd', 'calculadoHistoricoUsd', 'importeCalculadoUsd', 'diezmoCalculadoUsd', 'obligacionUsd', 'montoUsd'],
+      ['calculado', 'calculadoHistorico']
     );
-    const reconocido = pickNestedBsUsd(
+    const reconocidoExplicit = pickNestedBsUsd(
       r,
-      ['reconocidoBs', 'importeReconocidoBs', 'saldoReconocidoBs'],
-      ['reconocidoUsd', 'importeReconocidoUsd', 'saldoReconocidoUsd'],
-      ['reconocido']
+      [
+        'reconocidoBs',
+        'reconocidoHistoricoBs',
+        'importeReconocidoBs',
+        'importeReconocidoHistoricoBs',
+        'saldoReconocidoBs',
+        'totalReconocidoBs',
+        'saldoInicialBs',
+        'importeInicialBs',
+        'montoInicialBs',
+        'montoOriginalBs',
+        'saldoOriginalBs',
+        'obligacionOriginalBs',
+        'importeObligacionBs',
+        'obligacionBs',
+        'montoBs',
+        'importeBs',
+        'totalBs',
+        'saldoHistoricoBs',
+        'deudaInicialBs',
+      ],
+      [
+        'reconocidoUsd',
+        'reconocidoHistoricoUsd',
+        'importeReconocidoUsd',
+        'importeReconocidoHistoricoUsd',
+        'saldoReconocidoUsd',
+        'totalReconocidoUsd',
+        'saldoInicialUsd',
+        'importeInicialUsd',
+        'montoInicialUsd',
+        'montoOriginalUsd',
+        'saldoOriginalUsd',
+        'obligacionOriginalUsd',
+        'importeObligacionUsd',
+        'obligacionUsd',
+        'montoUsd',
+        'importeUsd',
+        'totalUsd',
+        'saldoHistoricoUsd',
+        'deudaInicialUsd',
+      ],
+      ['reconocido', 'reconocidoHistorico', 'saldoInicial', 'montoOriginal', 'obligacion']
     );
+
+    const pagado = pickNestedBsUsd(
+      r,
+      ['pagadoBs', 'entregadoBs', 'aportadoBs', 'pagadoEfectivoBs'],
+      ['pagadoUsd', 'entregadoUsd', 'aportadoUsd', 'pagadoEfectivoUsd'],
+      ['pagado']
+    );
+    const pendiente = pickNestedBsUsd(
+      r,
+      ['pendienteBs', 'saldoPendienteBs', 'saldoBs'],
+      ['pendienteUsd', 'saldoPendienteUsd', 'saldoUsd'],
+      ['pendiente']
+    );
+
+    // Dynamic recognized amount fallback: if backend only sends pagadoBs + pendienteBs, Reconocido = Pagado + Pendiente
+    const resolvedReconocidoBs =
+      reconocidoExplicit.bs !== null
+        ? reconocidoExplicit.bs
+        : pendiente.bs !== null
+          ? Math.round(((pagado.bs ?? 0) + pendiente.bs) * 100) / 100
+          : calculado.bs;
+    const resolvedReconocidoUsd =
+      reconocidoExplicit.usd !== null
+        ? reconocidoExplicit.usd
+        : pendiente.usd !== null
+          ? Math.round(((pagado.usd ?? 0) + pendiente.usd) * 100) / 100
+          : calculado.usd;
+
     const rawDiffBs = toNullableNumber(
       getFieldCI(r, 'diferenciaRedondeoBs', 'diferenciaHistoricaBs', 'diferenciaBs')
     );
@@ -1211,28 +1790,15 @@ export function normalizeChurchObligations(
     const diferenciaRedondeoBs =
       rawDiffBs !== null
         ? rawDiffBs
-        : calculado.bs !== null && reconocido.bs !== null
-          ? Math.round((calculado.bs - reconocido.bs) * 100) / 100
+        : calculado.bs !== null && resolvedReconocidoBs !== null
+          ? Math.round((calculado.bs - resolvedReconocidoBs) * 100) / 100
           : null;
     const diferenciaRedondeoUsd =
       rawDiffUsd !== null
         ? rawDiffUsd
-        : calculado.usd !== null && reconocido.usd !== null
-          ? Math.round((calculado.usd - reconocido.usd) * 100) / 100
+        : calculado.usd !== null && resolvedReconocidoUsd !== null
+          ? Math.round((calculado.usd - resolvedReconocidoUsd) * 100) / 100
           : null;
-
-    const pagado = pickNestedBsUsd(
-      r,
-      ['pagadoBs', 'entregadoBs', 'aportadoBs'],
-      ['pagadoUsd', 'entregadoUsd', 'aportadoUsd'],
-      ['pagado']
-    );
-    const pendiente = pickNestedBsUsd(
-      r,
-      ['pendienteBs', 'saldoBs'],
-      ['pendienteUsd', 'saldoUsd'],
-      ['pendiente']
-    );
 
     out.push({
       ...r,
@@ -1256,17 +1822,17 @@ export function normalizeChurchObligations(
       esHistorica,
       calculadoBs: calculado.bs,
       calculadoUsd: calculado.usd,
-      reconocidoBs: reconocido.bs,
-      reconocidoUsd: reconocido.usd,
+      reconocidoBs: resolvedReconocidoBs,
+      reconocidoUsd: resolvedReconocidoUsd,
       diferenciaRedondeoBs,
       diferenciaRedondeoUsd,
       montoBs:
-        toNullableNumber(getFieldCI(r, 'montoBs', 'obligacionBs', 'bs')) ??
-        reconocido.bs ??
+        toNullableNumber(getFieldCI(r, 'montoBs', 'obligacionBs', 'importeBs', 'bs')) ??
+        resolvedReconocidoBs ??
         calculado.bs,
       montoUsd:
-        toNullableNumber(getFieldCI(r, 'montoUsd', 'obligacionUsd', 'usd')) ??
-        reconocido.usd ??
+        toNullableNumber(getFieldCI(r, 'montoUsd', 'obligacionUsd', 'importeUsd', 'usd')) ??
+        resolvedReconocidoUsd ??
         calculado.usd,
       pagadoBs: pagado.bs,
       pagadoUsd: pagado.usd,
@@ -1293,71 +1859,195 @@ export function normalizePlantillas(raw: unknown): PlantillaItem[] {
     .map((item, idx) => {
       if (!item || typeof item !== 'object') return null;
       const r = item as Record<string, unknown>;
-      const id =
-        typeof r.id === 'string' || typeof r.id === 'number'
-          ? String(r.id)
-          : `tpl_${idx}`;
-      const nombre =
-        typeof r.nombre === 'string'
-          ? r.nombre
-          : typeof r.titulo === 'string'
-            ? r.titulo
-            : typeof r.descripcion === 'string'
-              ? r.descripcion
-              : id;
+      const activo = toBoolFlag(getFieldCI(r, 'Activo', 'activo'));
+      if (activo === false) return null;
+
+      const rawId = getFieldCI(r, 'ID_Plantilla', 'idPlantilla', 'plantillaId', 'id');
+      const id = rawId !== undefined ? String(rawId).trim() : `tpl_${idx}`;
+      if (!id) return null;
+
+      const rawTipo = getFieldCI(r, 'Tipo', 'tipo');
+      const rawDatos =
+        getFieldCI(r, 'Datos_JSON', 'datosJson', 'datos_json', 'datos', 'Datos') ??
+        (Array.isArray(r.lineas) ? { tipo: rawTipo, lineas: r.lineas } : null);
+      const datos = parseRecurrentDatos(rawDatos, rawTipo);
+      const summary = summarizeDatosLineas(
+        datos,
+        getFieldCI(r, 'Moneda', 'moneda'),
+        getFieldCI(r, 'Importe', 'importe', 'Monto', 'monto')
+      );
+
+      const nombreRaw = getFieldCI(r, 'Nombre', 'nombre', 'titulo', 'Titulo', 'descripcion');
+      const nombre = nombreRaw !== undefined ? String(nombreRaw).trim() : id;
+      const favorito = toBoolFlag(getFieldCI(r, 'Favorito', 'favorito')) ?? false;
+      const orden = toNullableNumber(getFieldCI(r, 'Orden', 'orden')) ?? idx;
+      const fechaCreacion = getDateIsoCI(r, 'Fecha_Creacion', 'fechaCreacion') || undefined;
+
       return {
         ...r,
         id,
-        nombre,
+        nombre: nombre || id,
         descripcion: typeof r.descripcion === 'string' ? r.descripcion : undefined,
-        tipo: typeof r.tipo === 'string' ? r.tipo : undefined,
-        moneda: typeof r.moneda === 'string' ? r.moneda : undefined,
-        monto: toNullableNumber(r.monto ?? r.importe),
-        lineas: Array.isArray(r.lineas) ? (r.lineas as Array<Record<string, unknown>>) : undefined,
+        tipo: datos?.tipo ?? (rawTipo !== undefined ? normalizeAsientoTipo(rawTipo) : 'MANUAL'),
+        moneda: summary.moneda,
+        monto: summary.monto,
+        glosa1: summary.glosa1 || undefined,
+        glosa2: summary.glosa2 || undefined,
+        favorito,
+        orden,
+        activo: true,
+        fechaCreacion,
+        datos,
+        lineas: datos?.lineas ?? [],
       } as PlantillaItem;
     })
     .filter((x): x is PlantillaItem => x !== null);
 }
 
-export function normalizeRecurrentes(data: unknown): PendingRecurrentItem[] {
+export function normalizeRecurrentes(data: unknown): RecurrenteScheduleItem[] {
   const list = Array.isArray(data)
     ? data
     : data && typeof data === 'object'
       ? ((data as Record<string, unknown>).recurrentes ||
-          (data as Record<string, unknown>).pendientes ||
           (data as Record<string, unknown>).items ||
           [])
       : [];
   if (!Array.isArray(list)) return [];
   return list
-    .map((raw) => {
+    .map((raw, idx) => {
       if (!raw || typeof raw !== 'object') return null;
       const r = raw as Record<string, unknown>;
+      const rawId = getFieldCI(r, 'ID_Recurrente', 'idRecurrente', 'recurrenteId', 'id');
+      const id = rawId !== undefined ? String(rawId).trim() : `rec_${idx}`;
+      if (!id) return null;
+
+      const rawTipo = getFieldCI(r, 'Tipo', 'tipo');
+      const rawDatos =
+        getFieldCI(r, 'Datos_JSON', 'datosJson', 'datos_json', 'datos', 'Datos') ??
+        (Array.isArray(r.lineas) ? { tipo: rawTipo, lineas: r.lineas } : null);
+      const datos = parseRecurrentDatos(rawDatos, rawTipo);
+      const summary = summarizeDatosLineas(
+        datos,
+        getFieldCI(r, 'Moneda', 'moneda'),
+        getFieldCI(r, 'Importe', 'importe', 'Monto', 'monto')
+      );
+
+      const nombreRaw = getFieldCI(r, 'Nombre', 'nombre', 'descripcion', 'glosa');
+      const frecuenciaRaw = getFieldCI(r, 'Frecuencia', 'frecuencia');
+      const frecuencia = normalizeRecurrentFrequency(frecuenciaRaw) ?? (frecuenciaRaw ? String(frecuenciaRaw).trim().toUpperCase() : undefined);
+      const intervalo = Math.max(1, Math.floor(toNullableNumber(getFieldCI(r, 'Intervalo', 'intervalo')) ?? 1));
+      const diaProgramado = toNullableNumber(getFieldCI(r, 'Dia_Programado', 'diaProgramado', 'dia_programado'));
+      const fechaInicio = getDateIsoCI(r, 'Fecha_Inicio', 'fechaInicio') || undefined;
+      const fechaFin = getDateIsoCI(r, 'Fecha_Fin', 'fechaFin') || undefined;
+      const proximaFecha = getDateIsoCI(r, 'Proxima_Fecha', 'proximaFecha', 'fecha') || undefined;
+      const ultimaGeneracion = getDateIsoCI(r, 'Ultima_Generacion', 'ultimaGeneracion') || undefined;
+      const estadoRaw = getFieldCI(r, 'Estado', 'estado');
+      const estado = estadoRaw ? String(estadoRaw).trim().toUpperCase() : 'ACTIVO';
+      const fechaCreacion = getDateIsoCI(r, 'Fecha_Creacion', 'fechaCreacion') || undefined;
+      const gestionRaw = getFieldCI(r, 'ID_Gestion', 'idGestion', 'gestion');
+
       return {
         ...r,
-        id: typeof r.id === 'string' || typeof r.id === 'number' ? String(r.id) : undefined,
+        id,
+        nombre: nombreRaw !== undefined ? String(nombreRaw).trim() : summary.glosa1 || id,
+        tipo: datos?.tipo ?? (rawTipo !== undefined ? normalizeAsientoTipo(rawTipo) : 'MANUAL'),
+        frecuencia,
+        intervalo,
+        diaProgramado,
+        fechaInicio,
+        fechaFin,
+        proximaFecha,
+        ultimaGeneracion,
+        moneda: summary.moneda,
+        monto: summary.monto,
+        importe: summary.monto,
+        glosa1: summary.glosa1 || undefined,
+        glosa2: summary.glosa2 || undefined,
+        datos,
+        estado,
+        fechaCreacion,
+        gestion: gestionRaw !== undefined ? String(gestionRaw).trim() : undefined,
+      } as RecurrenteScheduleItem;
+    })
+    .filter((x): x is RecurrenteScheduleItem => x !== null);
+}
+
+export function normalizePendientes(data: unknown): PendingRecurrentItem[] {
+  const list = Array.isArray(data)
+    ? data
+    : data && typeof data === 'object'
+      ? ((data as Record<string, unknown>).pendientes ||
+          (data as Record<string, unknown>).recurrentes ||
+          (data as Record<string, unknown>).items ||
+          [])
+      : [];
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((raw, idx) => {
+      if (!raw || typeof raw !== 'object') return null;
+      const r = raw as Record<string, unknown>;
+      const rawId = getFieldCI(r, 'ID_Pendiente', 'idPendiente', 'pendienteId', 'id');
+      const id = rawId !== undefined ? String(rawId).trim() : `pend_${idx}`;
+      if (!id) return null;
+
+      const rawRecId = getFieldCI(r, 'ID_Recurrente', 'idRecurrente', 'recurrenteId');
+      const recurrenteId = rawRecId !== undefined ? String(rawRecId).trim() : undefined;
+      const rawGestion = getFieldCI(r, 'ID_Gestion', 'idGestion', 'gestion');
+      const gestion = rawGestion !== undefined ? String(rawGestion).trim() : undefined;
+
+      const rawTipo = getFieldCI(r, 'Tipo', 'tipo');
+      const rawDatos =
+        getFieldCI(r, 'Datos_JSON', 'datosJson', 'datos_json', 'datos', 'Datos') ??
+        (Array.isArray(r.lineas) ? { tipo: rawTipo, lineas: r.lineas } : null);
+      const datos = parseRecurrentDatos(rawDatos, rawTipo);
+      const summary = summarizeDatosLineas(
+        datos,
+        getFieldCI(r, 'Moneda', 'moneda'),
+        getFieldCI(r, 'Importe', 'importe', 'Monto', 'monto')
+      );
+
+      const fechaProgramada =
+        getDateIsoCI(r, 'Fecha_Programada', 'fechaProgramada', 'proximaFecha', 'fecha') || undefined;
+      const fechaContable =
+        getDateIsoCI(r, 'Fecha_Contable', 'fechaContable') ||
+        datos?.fecha ||
+        fechaProgramada ||
+        undefined;
+      const fecha = fechaContable || fechaProgramada;
+
+      const estadoRaw = getFieldCI(r, 'Estado', 'estado');
+      const estado = estadoRaw ? String(estadoRaw).trim().toUpperCase() : 'PENDIENTE';
+      const nombreRaw = getFieldCI(r, 'Nombre', 'nombre');
+      const frecuenciaRaw = getFieldCI(r, 'Frecuencia', 'frecuencia');
+      const asientoIdRaw = getFieldCI(r, 'ID_Asiento', 'idAsiento');
+      const claveIdempRaw = getFieldCI(r, 'Clave_Idempotencia', 'claveIdempotencia');
+
+      return {
+        ...r,
+        id,
+        recurrenteId,
+        gestion,
         nombre:
-          typeof r.nombre === 'string'
-            ? r.nombre
-            : typeof r.descripcion === 'string'
-              ? r.descripcion
-              : typeof r.glosa === 'string'
-                ? r.glosa
-                : undefined,
+          nombreRaw !== undefined && String(nombreRaw).trim()
+            ? String(nombreRaw).trim()
+            : undefined,
         descripcion: typeof r.descripcion === 'string' ? r.descripcion : undefined,
-        fecha:
-          typeof r.fecha === 'string'
-            ? r.fecha
-            : typeof r.proximaFecha === 'string'
-              ? r.proximaFecha
-              : typeof r.fechaProgramada === 'string'
-                ? r.fechaProgramada
-                : undefined,
-        frecuencia: typeof r.frecuencia === 'string' ? r.frecuencia : undefined,
-        monto: toNullableNumber(r.monto ?? r.importe),
-        moneda: typeof r.moneda === 'string' ? r.moneda : undefined,
-        estado: typeof r.estado === 'string' ? r.estado : undefined,
-        pendiente: r.pendiente !== undefined ? Boolean(r.pendiente) : undefined,
+        tipo: datos?.tipo ?? (rawTipo !== undefined ? normalizeAsientoTipo(rawTipo) : undefined),
+        fecha,
+        fechaProgramada,
+        fechaContable,
+        frecuencia: frecuenciaRaw ? String(frecuenciaRaw).trim().toUpperCase() : undefined,
+        monto: summary.monto,
+        moneda: summary.moneda,
+        glosa1: summary.glosa1 || undefined,
+        glosa2: summary.glosa2 || undefined,
+        datos,
+        estado,
+        asientoId: asientoIdRaw !== undefined ? String(asientoIdRaw).trim() : undefined,
+        claveIdempotencia: claveIdempRaw !== undefined ? String(claveIdempRaw).trim() : undefined,
+        fechaCreacion: getDateIsoCI(r, 'Fecha_Creacion', 'fechaCreacion') || undefined,
+        fechaConfirmacion: getDateIsoCI(r, 'Fecha_Confirmacion', 'fechaConfirmacion') || undefined,
+        pendiente: estado === 'PENDIENTE' || estado === 'CONFIRMANDO',
       } as PendingRecurrentItem;
     })
     .filter((x): x is PendingRecurrentItem => x !== null);
@@ -1371,108 +2061,292 @@ export function normalizeRecurrentesBundle(data: unknown): RecurrentesBundleData
     return { plantillas: [], recurrentes: [], pendientes: [] };
   }
   if (Array.isArray(data)) {
-    const all = normalizeRecurrentes(data);
+    const allRec = normalizeRecurrentes(data);
+    const allPend = normalizePendientes(data);
     return {
       plantillas: [],
-      recurrentes: all,
-      pendientes: all.filter((r) => r.pendiente === true || (r.estado || '').toLowerCase() === 'pendiente'),
+      recurrentes: allRec,
+      pendientes: allPend.filter((r) => {
+        const st = String(r.estado || '').toUpperCase();
+        return r.pendiente === true || st === 'PENDIENTE' || st === 'CONFIRMANDO';
+      }),
     };
   }
   if (typeof data === 'object') {
     const obj = data as Record<string, unknown>;
     const plantillas = normalizePlantillas(obj.plantillas ?? obj.templates ?? []);
     const recurrentes = normalizeRecurrentes(obj.recurrentes ?? obj.items ?? []);
-    const hasExplicitPendientes = Array.isArray(obj.pendientes);
-    const pendientes = hasExplicitPendientes
-      ? normalizeRecurrentes(obj.pendientes).map((p) => ({ ...p, pendiente: true }))
-      : recurrentes.filter((r) => r.pendiente === true || (r.estado || '').toLowerCase() === 'pendiente');
+    const recMap = new Map<string, RecurrenteScheduleItem>();
+    for (const r of recurrentes) {
+      recMap.set(r.id, r);
+    }
+    const rawPendientes = Array.isArray(obj.pendientes) ? obj.pendientes : [];
+    const pendientes = normalizePendientes(rawPendientes).map((p) => {
+      const parent = p.recurrenteId ? recMap.get(p.recurrenteId) : undefined;
+      return {
+        ...p,
+        nombre: p.nombre || parent?.nombre || p.glosa1 || p.id,
+        frecuencia: p.frecuencia || parent?.frecuencia,
+        tipo: p.tipo || parent?.tipo,
+      };
+    });
     return { plantillas, recurrentes, pendientes };
   }
   return { plantillas: [], recurrentes: [], pendientes: [] };
 }
 
+function normalizeConciliacionCurrency(raw: unknown): CurrencyCode | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const u = raw.trim().toUpperCase();
+  if (!u) return undefined;
+  if (u === 'USD' || u === 'US$' || u === 'DOLARES' || u === 'DÓLARES') return 'USD';
+  if (u === 'BS' || u === 'BOB') return 'Bs';
+  return undefined;
+}
+
+function normalizeConciliacionHeader(item: unknown, idx: number, gestionFallback = ''): ConciliacionItem | null {
+  if (!item || typeof item !== 'object') return null;
+  const r = item as Record<string, unknown>;
+
+  const rawId = getFieldCI(r, 'ID_Conciliacion', 'idConciliacion', 'conciliacionId', 'id');
+  const id = rawId !== undefined ? String(rawId).trim() : `${gestionFallback || 'g'}_conc_${idx}`;
+
+  const rawGestion = getFieldCI(r, 'ID_Gestion', 'idGestion', 'gestion', 'Gestion');
+  const gestion = rawGestion !== undefined ? String(rawGestion).trim() : gestionFallback || undefined;
+
+  const rawCuentaId = getFieldCI(r, 'ID_Cuenta', 'idCuenta', 'cuentaId', 'cuenta_id');
+  const rawCuentaCodigo = getFieldCI(r, 'cuentaCodigo', 'codigoCuenta', 'Codigo_Cuenta', 'Codigo', 'codigo');
+  const rawCuentaNombre = getFieldCI(
+    r,
+    'cuentaNombre',
+    'nombreCuenta',
+    'Nombre_Cuenta',
+    'Nombre_ES',
+    'nombreEs',
+    'cuenta',
+    'Cuenta'
+  );
+  const cuentaCodigo = rawCuentaCodigo !== undefined ? String(rawCuentaCodigo).trim() : undefined;
+  const cuentaId = rawCuentaId !== undefined ? String(rawCuentaId).trim() : undefined;
+  const rawNombreStr = rawCuentaNombre !== undefined ? String(rawCuentaNombre).trim() : '';
+  const cuentaNombre = rawNombreStr
+    ? stripAccountCodePrefix(rawNombreStr, cuentaCodigo, cuentaId)
+    : undefined;
+
+  const fechaDesde =
+    getDateIsoCI(r, 'Fecha_Desde', 'fechaDesde', 'fecha_desde', 'desde', 'Desde') || undefined;
+  const fechaHasta =
+    getDateIsoCI(
+      r,
+      'Fecha_Hasta',
+      'fechaHasta',
+      'fecha_hasta',
+      'hasta',
+      'Hasta',
+      'Fecha_Corte',
+      'fechaCorte',
+      'fecha_corte'
+    ) || undefined;
+  const fechaCorte =
+    getDateIsoCI(r, 'Fecha_Corte', 'fechaCorte', 'fecha_corte', 'Fecha_Hasta', 'fechaHasta', 'hasta') ||
+    fechaHasta ||
+    undefined;
+  const fechaCreacion =
+    getDateIsoCI(r, 'Fecha_Creacion', 'fechaCreacion', 'fecha_creacion') || undefined;
+  const fecha =
+    getDateIsoCI(r, 'Fecha', 'fecha', 'Fecha_Creacion', 'fechaCreacion', 'fecha_creacion') ||
+    fechaCreacion ||
+    fechaCorte ||
+    fechaHasta ||
+    undefined;
+  const fechaCierre = getDateIsoCI(r, 'Fecha_Cierre', 'fechaCierre', 'fecha_cierre') || undefined;
+
+  const moneda =
+    normalizeConciliacionCurrency(
+      getFieldCI(r, 'Moneda', 'moneda', 'Moneda_Original', 'monedaOriginal')
+    ) || undefined;
+
+  const saldoInicial = toNullableNumber(
+    getFieldCI(r, 'Saldo_Inicial', 'saldoInicial', 'saldo_inicial', 'Saldo_Apertura', 'saldoApertura')
+  );
+  const saldoLibros = toNullableNumber(
+    getFieldCI(
+      r,
+      'Saldo_Contable',
+      'saldoContable',
+      'saldo_contable',
+      'Saldo_Libros',
+      'saldoLibros',
+      'saldo_libros',
+      'saldoContableFinal'
+    )
+  );
+  const saldoBanco = toNullableNumber(
+    getFieldCI(
+      r,
+      'Saldo_Real',
+      'saldoReal',
+      'saldo_real',
+      'Saldo_Bancario',
+      'saldoBancario',
+      'saldo_bancario',
+      'Saldo_Banco',
+      'saldoBanco',
+      'saldo_banco',
+      'Saldo_Extracto',
+      'saldoExtracto'
+    )
+  );
+  const explicitDiff = toNullableNumber(getFieldCI(r, 'Diferencia', 'diferencia', 'diff'));
+  const diferencia =
+    explicitDiff !== null
+      ? explicitDiff
+      : saldoBanco !== null && saldoLibros !== null
+        ? Math.round((saldoBanco - saldoLibros) * 100) / 100
+        : null;
+
+  const rawObs = getFieldCI(r, 'Observacion', 'observacion', 'Observaciones', 'observaciones', 'notas', 'Notas');
+  const observacion = rawObs !== undefined ? String(rawObs).trim() : undefined;
+
+  const rawEstado = getFieldCI(r, 'Estado', 'estado', 'status', 'Status');
+  const estadoStr = rawEstado !== undefined ? String(rawEstado).trim() : undefined;
+  const estadoUpper = (estadoStr || '').toUpperCase();
+  const cerradaFlag = toBoolFlag(getFieldCI(r, 'Cerrada', 'cerrada', 'closed'));
+  const cerrada =
+    cerradaFlag !== undefined
+      ? cerradaFlag
+      : estadoUpper === 'CERRADA' || estadoUpper === 'CERRADO' || estadoUpper === 'CLOSED';
+
+  const rawVersion = getFieldCI(r, 'Version', 'version');
+  const version =
+    typeof rawVersion === 'number' || typeof rawVersion === 'string' ? rawVersion : undefined;
+
+  const movimientosTotal = toNullableNumber(
+    getFieldCI(r, 'Movimientos_Total', 'movimientosTotal', 'totalMovimientos', 'totalPartidas')
+  );
+  const movimientosVerificados = toNullableNumber(
+    getFieldCI(r, 'Movimientos_Verificados', 'movimientosVerificados', 'verificadosCount')
+  );
+
+  return {
+    ...r,
+    id,
+    gestion: gestion || (fechaHasta ? fechaHasta.slice(0, 4) : undefined),
+    cuentaId,
+    cuentaCodigo,
+    cuentaNombre,
+    fecha,
+    fechaCreacion,
+    fechaDesde,
+    fechaHasta,
+    fechaCorte,
+    fechaCierre,
+    moneda,
+    saldoInicial,
+    saldoLibros,
+    saldoBanco,
+    diferencia,
+    observacion,
+    estado: estadoStr || (cerrada ? 'CERRADA' : 'ABIERTA'),
+    cerrada,
+    version,
+    movimientosTotal,
+    movimientosVerificados,
+  };
+}
+
 export function normalizeConciliacionesList(raw: unknown, gestionFallback = ''): ConciliacionItem[] {
-  const list = Array.isArray(raw)
-    ? raw
-    : raw && typeof raw === 'object'
-      ? ((raw as Record<string, unknown>).conciliaciones ||
-          (raw as Record<string, unknown>).items ||
-          (raw as Record<string, unknown>).rows ||
+  const unwrapped =
+    raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).data && typeof (raw as Record<string, unknown>).data === 'object'
+      ? (raw as Record<string, unknown>).data
+      : raw;
+  const list = Array.isArray(unwrapped)
+    ? unwrapped
+    : unwrapped && typeof unwrapped === 'object'
+      ? ((unwrapped as Record<string, unknown>).conciliaciones ||
+          (unwrapped as Record<string, unknown>).items ||
+          (unwrapped as Record<string, unknown>).rows ||
           [])
       : [];
   if (!Array.isArray(list)) return [];
   return list
-    .map((item, idx) => {
-      if (!item || typeof item !== 'object') return null;
-      const r = item as Record<string, unknown>;
-      const id =
-        typeof r.id === 'string' || typeof r.id === 'number'
-          ? String(r.id)
-          : typeof r.conciliacionId === 'string' || typeof r.conciliacionId === 'number'
-            ? String(r.conciliacionId)
-            : `${gestionFallback || 'g'}_conc_${idx}`;
-      const gestion =
-        typeof r.gestion === 'string' || typeof r.gestion === 'number'
-          ? String(r.gestion)
-          : gestionFallback || undefined;
-      return {
-        ...r,
-        id,
-        gestion,
-        cuentaCodigo:
-          typeof r.cuentaCodigo === 'string'
-            ? r.cuentaCodigo
-            : typeof r.codigoCuenta === 'string'
-              ? r.codigoCuenta
-              : typeof r.cuenta === 'string'
-                ? r.cuenta
-                : undefined,
-        cuentaNombre:
-          typeof r.cuentaNombre === 'string'
-            ? r.cuentaNombre
-            : typeof r.nombreCuenta === 'string'
-              ? r.nombreCuenta
-              : undefined,
-        fecha: typeof r.fecha === 'string' ? r.fecha : undefined,
-        fechaCorte: typeof r.fechaCorte === 'string' ? r.fechaCorte : typeof r.hasta === 'string' ? r.hasta : undefined,
-        moneda: typeof r.moneda === 'string' ? r.moneda : undefined,
-        saldoLibros: toNullableNumber(r.saldoLibros ?? r.saldoContable),
-        saldoBanco: toNullableNumber(r.saldoBanco ?? r.saldoExtracto),
-        diferencia: toNullableNumber(r.diferencia),
-        estado: typeof r.estado === 'string' ? r.estado : undefined,
-      } as ConciliacionItem;
-    })
+    .map((item, idx) => normalizeConciliacionHeader(item, idx, gestionFallback))
     .filter((x): x is ConciliacionItem => x !== null);
 }
 
 export function normalizeConciliacionDetalle(
   raw: unknown,
-  conciliacionId: string
+  conciliacionIdFallback = ''
 ): { conciliacion: ConciliacionItem | null; detalles: ConciliacionDetalleItem[] } {
   if (!raw) return { conciliacion: null, detalles: [] };
 
   let conciliacion: ConciliacionItem | null = null;
   let detailList: unknown = [];
+  let payloadConcId = '';
 
-  if (Array.isArray(raw)) {
-    detailList = raw;
-  } else if (typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>;
-    if (obj.conciliacion && typeof obj.conciliacion === 'object') {
-      const normalized = normalizeConciliacionesList([obj.conciliacion]);
-      conciliacion = normalized[0] ?? null;
-    } else if (obj.id || obj.conciliacionId || obj.saldoBanco !== undefined || obj.saldoLibros !== undefined) {
-      const normalized = normalizeConciliacionesList([obj]);
-      conciliacion = normalized[0] ?? null;
+  const unwrapped =
+    typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).data && typeof (raw as Record<string, unknown>).data === 'object'
+      ? (raw as Record<string, unknown>).data
+      : raw;
+
+  if (Array.isArray(unwrapped)) {
+    detailList = unwrapped;
+  } else if (typeof unwrapped === 'object' && unwrapped !== null) {
+    const obj = unwrapped as Record<string, unknown>;
+    const looksLikeSingleDetail =
+      obj.ID_Detalle !== undefined ||
+      obj.idDetalle !== undefined ||
+      obj.ID_Movimiento !== undefined ||
+      obj.idMovimiento !== undefined ||
+      obj.movimiento !== undefined;
+    const looksLikeHeader =
+      obj.ID_Cuenta !== undefined ||
+      obj.cuentaId !== undefined ||
+      obj.Saldo_Contable !== undefined ||
+      obj.Saldo_Real !== undefined ||
+      obj.Saldo_Bancario !== undefined ||
+      obj.Fecha_Desde !== undefined ||
+      obj.Fecha_Hasta !== undefined;
+
+    if (obj.ID_Conciliacion !== undefined || obj.conciliacionId !== undefined) {
+      payloadConcId = String(obj.ID_Conciliacion ?? obj.conciliacionId ?? '').trim();
     }
-    detailList =
-      obj.detalles ||
-      obj.movimientos ||
-      obj.lineas ||
-      obj.items ||
-      obj.rows ||
-      [];
+
+    if (obj.conciliacion && typeof obj.conciliacion === 'object') {
+      conciliacion = normalizeConciliacionHeader(obj.conciliacion, 0);
+    } else if (
+      looksLikeHeader ||
+      (!looksLikeSingleDetail &&
+        (obj.id ||
+          obj.ID_Conciliacion ||
+          obj.conciliacionId ||
+          obj.saldoBanco !== undefined ||
+          obj.saldoLibros !== undefined))
+    ) {
+      conciliacion = normalizeConciliacionHeader(obj, 0);
+    }
+
+    if (Array.isArray(obj.detalles)) {
+      detailList = obj.detalles;
+    } else if (Array.isArray(obj.detalle)) {
+      detailList = obj.detalle;
+    } else if (obj.detalle && typeof obj.detalle === 'object') {
+      detailList = [obj.detalle];
+    } else if (Array.isArray(obj.movimientos)) {
+      detailList = obj.movimientos;
+    } else if (Array.isArray(obj.lineas)) {
+      detailList = obj.lineas;
+    } else if (Array.isArray(obj.items)) {
+      detailList = obj.items;
+    } else if (Array.isArray(obj.rows)) {
+      detailList = obj.rows;
+    } else if (looksLikeSingleDetail) {
+      detailList = [obj];
+    }
   }
+
+  const effectiveConcId = conciliacion?.id || conciliacionIdFallback || payloadConcId;
+  const headerMoneda = conciliacion?.moneda;
 
   if (!Array.isArray(detailList)) {
     return { conciliacion, detalles: [] };
@@ -1482,38 +2356,165 @@ export function normalizeConciliacionDetalle(
     .map((item, idx) => {
       if (!item || typeof item !== 'object') return null;
       const r = item as Record<string, unknown>;
+      const movObj =
+        r.movimiento && typeof r.movimiento === 'object' && !Array.isArray(r.movimiento)
+          ? (r.movimiento as Record<string, unknown>)
+          : undefined;
+
+      const pickMovFirstCI = (...keys: string[]) => {
+        if (movObj) {
+          const mv = getFieldCI(movObj, ...keys);
+          if (mv !== undefined) return mv;
+        }
+        return getFieldCI(r, ...keys);
+      };
+
+      const itemConcIdRaw = getFieldCI(r, 'ID_Conciliacion', 'idConciliacion', 'conciliacionId');
+      const itemConcId = itemConcIdRaw !== undefined ? String(itemConcIdRaw).trim() : effectiveConcId;
+
+      const detIdField = getFieldCI(r, 'ID_Detalle', 'idDetalle', 'id_detalle', 'detalleId');
+      const topIdField = getFieldCI(r, 'id', 'ID');
+      const strippedTopId =
+        topIdField !== undefined
+          ? String(topIdField).includes('::')
+            ? String(topIdField).split('::').pop()!.trim()
+            : String(topIdField).trim()
+          : undefined;
+      const detalleId =
+        detIdField !== undefined
+          ? String(detIdField).trim()
+          : strippedTopId && !strippedTopId.startsWith('MOV_')
+            ? strippedTopId
+            : undefined;
+
+      const movIdRaw =
+        getFieldCI(r, 'ID_Movimiento', 'idMovimiento', 'movimientoId', 'id_movimiento') ??
+        (movObj ? getFieldCI(movObj, 'ID_Movimiento', 'idMovimiento', 'movimientoId', 'id') : undefined);
       const rawId =
-        typeof r.id === 'string' || typeof r.id === 'number'
-          ? String(r.id)
-          : typeof r.movimientoId === 'string' || typeof r.movimientoId === 'number'
-            ? String(r.movimientoId)
-            : `det_${idx}`;
+        detalleId ||
+        strippedTopId ||
+        (movIdRaw !== undefined ? String(movIdRaw).trim() : `det_${idx}`);
+      const movimientoId =
+        movIdRaw !== undefined
+          ? String(movIdRaw).trim()
+          : rawId.startsWith('MOV_')
+            ? rawId
+            : undefined;
+
+      const asientoIdRaw = pickMovFirstCI('ID_Asiento', 'idAsiento', 'asientoId', 'asiento_id');
+      const asientoId = asientoIdRaw !== undefined ? String(asientoIdRaw).trim() : undefined;
+      const origenRaw = pickMovFirstCI('Origen', 'origen', 'Subtipo', 'subtipo');
+      const origen = origenRaw !== undefined ? String(origenRaw).trim() : undefined;
+
+      const fecha =
+        (movObj
+          ? getDateIsoCI(movObj, 'Fecha_Contable', 'fechaContable', 'fecha_contable', 'Fecha Contable')
+          : '') ||
+        getDateIsoCI(r, 'Fecha_Contable', 'fechaContable', 'fecha_contable', 'Fecha Contable') ||
+        getDateIsoCI(r, 'fecha', 'Fecha', 'Fecha_Movimiento', 'fechaMovimiento', 'Fecha_Asiento', 'fechaAsiento') ||
+        (movObj
+          ? getDateIsoCI(movObj, 'fecha', 'Fecha', 'Fecha_Movimiento', 'fechaMovimiento', 'Fecha_Asiento', 'fechaAsiento')
+          : '') ||
+        undefined;
+
+      const glosa1Raw = pickMovFirstCI(
+        'Glosa_1',
+        'glosa1',
+        'glosa_1',
+        'Glosa',
+        'glosa',
+        'detalle',
+        'Detalle',
+        'descripcion',
+        'Descripcion'
+      );
+      const glosa2Raw = pickMovFirstCI('Glosa_2', 'glosa2', 'glosa_2', 'Referencia', 'referencia');
+      const glosa1 = glosa1Raw !== undefined ? String(glosa1Raw).trim() : undefined;
+      const glosa2 = glosa2Raw !== undefined ? String(glosa2Raw).trim() : undefined;
+      const glosa = glosa1 || glosa2 || undefined;
+
+      const moneda =
+        normalizeConciliacionCurrency(
+          pickMovFirstCI('Moneda', 'moneda', 'Moneda_Original', 'monedaOriginal')
+        ) ||
+        headerMoneda ||
+        undefined;
+      const isUsd = moneda === 'USD';
+
+      const debe = toNullableNumber(
+        isUsd
+          ? pickMovFirstCI('Debe_USD', 'debeUsd', 'debe_usd', 'Debe_Original', 'debeOriginal', 'debe', 'Debe')
+          : pickMovFirstCI('Debe_Bs', 'debeBs', 'debe_bs', 'Debe_Original', 'debeOriginal', 'debe', 'Debe')
+      );
+      const haber = toNullableNumber(
+        isUsd
+          ? pickMovFirstCI('Haber_USD', 'haberUsd', 'haber_usd', 'Haber_Original', 'haberOriginal', 'haber', 'Haber')
+          : pickMovFirstCI('Haber_Bs', 'haberBs', 'haber_bs', 'Haber_Original', 'haberOriginal', 'haber', 'Haber')
+      );
+      const monto = toNullableNumber(pickMovFirstCI('monto', 'Monto', 'importe', 'Importe'));
+      const saldoAcumulado = toNullableNumber(
+        getFieldCI(r, 'Saldo_Acumulado', 'saldoAcumulado', 'saldo_acumulado', 'saldo', 'Saldo')
+      );
+
+      const verificado =
+        toBoolFlag(getFieldCI(r, 'Verificado', 'verificado', 'Conciliado', 'conciliado')) ?? false;
+      const requerido =
+        toBoolFlag(getFieldCI(r, 'Requerido', 'requerido', 'Obligatorio', 'obligatorio')) ?? true;
+
+      const fechaVerificacionRaw = getFieldCI(r, 'Fecha_Verificacion', 'fechaVerificacion', 'fecha_verificacion');
+      const fechaVerificacion =
+        fechaVerificacionRaw !== undefined && String(fechaVerificacionRaw).trim() !== ''
+          ? String(fechaVerificacionRaw).trim()
+          : undefined;
+      const detObsRaw = getFieldCI(r, 'Observacion', 'observacion', 'Obs', 'obs');
+      const observacion =
+        detObsRaw !== undefined && String(detObsRaw).trim() !== ''
+          ? String(detObsRaw).trim()
+          : undefined;
+
+      const tipoRaw = String(pickMovFirstCI('Tipo', 'tipo', 'Tipo_Asiento', 'Origen', 'origen') ?? '').toLowerCase();
+      const esAjusteTc =
+        toBoolFlag(pickMovFirstCI('Es_Ajuste_TC', 'esAjusteTc', 'es_ajuste_tc', 'Ajuste_TC', 'ajusteTc')) ??
+        (tipoRaw.includes('ajuste_tc') ||
+          tipoRaw.includes('ajuste tc') ||
+          tipoRaw.includes('ajuste_cambiario') ||
+          tipoRaw.includes('diferencia_cambio') ||
+          tipoRaw.includes('diferencia de cambio') ||
+          tipoRaw.includes('actualizacion_tc'));
+
+      const rowId = detalleId
+        ? detalleId
+        : topIdField !== undefined && String(topIdField).includes('::')
+          ? String(topIdField).trim()
+          : itemConcId
+            ? `${itemConcId}::${rawId}`
+            : rawId;
+
       return {
         ...r,
-        id: `${conciliacionId}::${rawId}`,
-        conciliacionId,
-        fecha: typeof r.fecha === 'string' ? r.fecha : undefined,
-        glosa:
-          typeof r.glosa === 'string'
-            ? r.glosa
-            : typeof r.glosa1 === 'string'
-              ? r.glosa1
-              : typeof r.detalle === 'string'
-                ? r.detalle
-                : typeof r.descripcion === 'string'
-                  ? r.descripcion
-                  : undefined,
-        monto: toNullableNumber(r.monto ?? r.importe),
-        debe: toNullableNumber(r.debe ?? r.debeBs ?? r.debeUsd),
-        haber: toNullableNumber(r.haber ?? r.haberBs ?? r.haberUsd),
-        moneda: typeof r.moneda === 'string' ? r.moneda : undefined,
-        verificado:
-          r.verificado !== undefined
-            ? Boolean(r.verificado)
-            : r.conciliado !== undefined
-              ? Boolean(r.conciliado)
-              : undefined,
-        estado: typeof r.estado === 'string' ? r.estado : undefined,
+        id: rowId,
+        detalleId: detalleId || (rawId.startsWith('DET_') ? rawId : undefined),
+        rawId,
+        conciliacionId: itemConcId,
+        movimientoId,
+        asientoId,
+        origen,
+        fecha,
+        fechaVerificacion,
+        observacion,
+        movimiento: movObj,
+        glosa,
+        glosa1,
+        glosa2,
+        monto,
+        debe,
+        haber,
+        saldoAcumulado,
+        moneda,
+        verificado,
+        requerido,
+        esAjusteTc,
+        estado: typeof r.estado === 'string' ? r.estado : typeof r.Estado === 'string' ? String(r.Estado) : undefined,
       } as ConciliacionDetalleItem;
     })
     .filter((x): x is ConciliacionDetalleItem => x !== null);
@@ -1791,3 +2792,1133 @@ export function normalizeHistoricoPreview(raw: unknown): HistoricoPreviewResult 
   };
 }
 
+export function normalizeBcbQuote(raw: unknown): BcbQuoteInfo {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return { tc: raw, disponible: true, fuente: 'BCB' };
+  }
+  if (!raw || typeof raw !== 'object') {
+    return { tc: null, disponible: false };
+  }
+  let obj = raw as Record<string, unknown>;
+  if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) {
+    obj = obj.data as Record<string, unknown>;
+  }
+  const tc = toNullableNumber(
+    getFieldCI(
+      obj,
+      'tc',
+      'TC',
+      'valor',
+      'Valor',
+      'cotizacion',
+      'Cotizacion',
+      'oficial',
+      'tcOficial',
+      'TC_Oficial',
+      'bcb',
+      'venta',
+      'Venta',
+      'compra',
+      'Compra',
+      'rate'
+    )
+  );
+  const fecha =
+    getDateIsoCI(obj, 'fecha', 'Fecha', 'fechaCotizacion', 'Fecha_Cotizacion', 'date') || undefined;
+  const fechaConsulta =
+    getDateIsoCI(obj, 'fechaConsulta', 'Fecha_Consulta', 'consultadoEn') || undefined;
+  const fuenteRaw = getFieldCI(obj, 'fuente', 'Fuente', 'origen', 'Origen');
+  const msgRaw = getFieldCI(obj, 'mensaje', 'Mensaje', 'message', 'error', 'observacion');
+  const explicitDisp = toBoolFlag(getFieldCI(obj, 'disponible', 'Disponible', 'ok', 'valid', 'valido'));
+  const validTc = tc !== null && tc > 0 ? tc : null;
+  const disponible = explicitDisp !== undefined ? explicitDisp && validTc !== null : validTc !== null;
+
+  return {
+    ...obj,
+    tc: validTc,
+    fecha,
+    fechaConsulta,
+    fuente: fuenteRaw !== undefined ? String(fuenteRaw).trim() : 'BCB',
+    disponible,
+    mensaje: msgRaw !== undefined ? String(msgRaw).trim() : undefined,
+  };
+}
+
+export function normalizeTcSimulation(
+  raw: unknown,
+  fallback?: { tcActual?: number | null; fechaActual?: string; tcNuevo?: number | null; fechaNueva?: string }
+): TcSimulationResult {
+  const root = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const obj =
+    root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root.simulacion && typeof root.simulacion === 'object' && !Array.isArray(root.simulacion)
+        ? (root.simulacion as Record<string, unknown>)
+        : root;
+
+  const tcActual =
+    toNullableNumber(
+      getFieldCI(obj, 'tcActual', 'TC_Actual', 'tc_actual', 'tcAnterior', 'TC_Anterior', 'tcVigente', 'TC_Vigente')
+    ) ??
+    fallback?.tcActual ??
+    null;
+  const tcNuevo =
+    toNullableNumber(
+      getFieldCI(obj, 'tcNuevo', 'TC_Nuevo', 'tc_nuevo', 'tc', 'TC', 'tcSimulado', 'TC_Simulado', 'nuevoTc')
+    ) ??
+    fallback?.tcNuevo ??
+    null;
+  const fechaActual =
+    getDateIsoCI(obj, 'fechaActual', 'Fecha_Actual', 'fechaAnterior', 'Fecha_Anterior') ||
+    fallback?.fechaActual ||
+    undefined;
+  const fechaNueva =
+    getDateIsoCI(obj, 'fechaNueva', 'Fecha_Nueva', 'fecha', 'Fecha') ||
+    fallback?.fechaNueva ||
+    undefined;
+
+  const explicitVariacion = toNullableNumber(
+    getFieldCI(obj, 'variacion', 'Variacion', 'diferenciaTc', 'Diferencia_TC', 'deltaTc', 'cambio')
+  );
+  const variacion =
+    explicitVariacion !== null
+      ? explicitVariacion
+      : tcNuevo !== null && tcActual !== null
+        ? Math.round((tcNuevo - tcActual) * 10000) / 10000
+        : 0;
+
+  const gananciaBs =
+    toNullableNumber(
+      getFieldCI(
+        obj,
+        'gananciaBs',
+        'Ganancia_Bs',
+        'ganancia_bs',
+        'ganancia',
+        'Ganancia',
+        'gananciaCambiaria',
+        'gananciaCambioBs',
+        'totalGananciaBs'
+      )
+    ) ?? 0;
+
+  const perdidaBs =
+    toNullableNumber(
+      getFieldCI(
+        obj,
+        'perdidaBs',
+        'Perdida_Bs',
+        'perdida_bs',
+        'perdida',
+        'Perdida',
+        'perdidaCambiaria',
+        'perdidaCambioBs',
+        'totalPerdidaBs'
+      )
+    ) ?? 0;
+
+  const explicitNeto = toNullableNumber(
+    getFieldCI(
+      obj,
+      'resultadoNetoBs',
+      'Resultado_Neto_Bs',
+      'resultado_neto_bs',
+      'netoBs',
+      'Neto_Bs',
+      'resultadoNeto',
+      'neto',
+      'diferenciaNetaBs'
+    )
+  );
+  const resultadoNetoBs =
+    explicitNeto !== null ? explicitNeto : Math.round((gananciaBs - Math.abs(perdidaBs)) * 100) / 100;
+
+  const rawDetails =
+    getFieldCI(obj, 'detalles', 'detalle', 'cuentas', 'cuentasDetalle', 'afectadas', 'items', 'rows') ?? [];
+  const detalles: TcSimulationAccountItem[] = Array.isArray(rawDetails)
+    ? rawDetails
+        .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+        .map((d) => ({
+          cuentaId:
+            getFieldCI(d, 'cuentaId', 'ID_Cuenta', 'idCuenta', 'id') !== undefined
+              ? String(getFieldCI(d, 'cuentaId', 'ID_Cuenta', 'idCuenta', 'id'))
+              : undefined,
+          codigo:
+            getFieldCI(d, 'codigo', 'Codigo', 'cuentaCodigo') !== undefined
+              ? String(getFieldCI(d, 'codigo', 'Codigo', 'cuentaCodigo'))
+              : undefined,
+          nombre:
+            getFieldCI(d, 'nombre', 'Nombre', 'Nombre_ES', 'cuentaNombre', 'cuenta') !== undefined
+              ? String(getFieldCI(d, 'nombre', 'Nombre', 'Nombre_ES', 'cuentaNombre', 'cuenta'))
+              : undefined,
+          moneda:
+            getFieldCI(d, 'moneda', 'Moneda', 'Moneda_Original') !== undefined
+              ? String(getFieldCI(d, 'moneda', 'Moneda', 'Moneda_Original'))
+              : undefined,
+          saldoUsd: toNullableNumber(getFieldCI(d, 'saldoUsd', 'Saldo_USD', 'usd')),
+          saldoAnteriorBs: toNullableNumber(
+            getFieldCI(d, 'saldoAnteriorBs', 'Saldo_Anterior_Bs', 'saldoActualBs', 'saldoBs')
+          ),
+          saldoNuevoBs: toNullableNumber(
+            getFieldCI(d, 'saldoNuevoBs', 'Saldo_Nuevo_Bs', 'saldoRevaluadoBs', 'nuevoSaldoBs')
+          ),
+          diferenciaBs: toNullableNumber(
+            getFieldCI(d, 'diferenciaBs', 'Diferencia_Bs', 'ajusteBs', 'impactoBs')
+          ),
+          tipoImpacto:
+            getFieldCI(d, 'tipoImpacto', 'Tipo_Impacto', 'tipo') !== undefined
+              ? String(getFieldCI(d, 'tipoImpacto', 'Tipo_Impacto', 'tipo'))
+              : undefined,
+        }))
+    : [];
+
+  const explicitCount = toNullableNumber(
+    getFieldCI(obj, 'cuentasAfectadas', 'Cuentas_Afectadas', 'cuentas_afectadas', 'cantidadCuentas', 'affectedAccounts')
+  );
+  const cuentasAfectadas = explicitCount !== null ? explicitCount : detalles.length;
+
+  const diferenciasPendientes =
+    toBoolFlag(
+      getFieldCI(obj, 'diferenciasPendientes', 'Diferencias_Pendientes', 'requiereRegularizacion', 'hayDiferencias')
+    ) ?? (Math.abs(gananciaBs) >= 0.005 || Math.abs(perdidaBs) >= 0.005 || cuentasAfectadas > 0);
+
+  const msgRaw = getFieldCI(obj, 'mensaje', 'Mensaje', 'message', 'observacion');
+
+  return {
+    ...obj,
+    tcActual,
+    fechaActual,
+    tcNuevo,
+    fechaNueva,
+    variacion,
+    gananciaBs,
+    perdidaBs: Math.abs(perdidaBs),
+    resultadoNetoBs,
+    cuentasAfectadas,
+    diferenciasPendientes,
+    requiereRegularizacion: diferenciasPendientes,
+    detalles,
+    mensaje: msgRaw !== undefined ? String(msgRaw).trim() : undefined,
+  };
+}
+
+export function normalizeTcApplyResult(raw: unknown): TcApplyResult {
+  if (!raw || typeof raw !== 'object') return {};
+  const root = raw as Record<string, unknown>;
+  const obj =
+    root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root;
+
+  const tc = toNullableNumber(
+    getFieldCI(obj, 'tc', 'TC', 'tcAplicado', 'TC_Aplicado', 'tcVigente', 'TC_Vigente', 'valor', 'Valor')
+  );
+  const fecha =
+    getDateIsoCI(obj, 'fecha', 'Fecha', 'fechaVigencia', 'Fecha_Vigencia', 'fechaAplicado') || undefined;
+  const modo = normalizeTcMode(getFieldCI(obj, 'modo', 'Modo', 'modalidad', 'Modalidad'));
+  const asientoIdRaw = getFieldCI(obj, 'asientoId', 'ID_Asiento', 'idAsiento');
+  const asientosRaw = getFieldCI(obj, 'asientos', 'asientoIds', 'idsAsientos');
+  const asientos = Array.isArray(asientosRaw) ? asientosRaw.map(String).filter(Boolean) : undefined;
+  const msgRaw = getFieldCI(obj, 'mensaje', 'Mensaje', 'message');
+
+  return {
+    ...obj,
+    tc,
+    fecha,
+    ...(modo ? { modo } : {}),
+    asientoId: asientoIdRaw !== undefined ? String(asientoIdRaw).trim() : undefined,
+    asientos,
+    gananciaBs: toNullableNumber(getFieldCI(obj, 'gananciaBs', 'Ganancia_Bs', 'ganancia')),
+    perdidaBs: toNullableNumber(getFieldCI(obj, 'perdidaBs', 'Perdida_Bs', 'perdida')),
+    resultadoNetoBs: toNullableNumber(getFieldCI(obj, 'resultadoNetoBs', 'Resultado_Neto_Bs', 'netoBs')),
+    cuentasAfectadas: toNullableNumber(getFieldCI(obj, 'cuentasAfectadas', 'Cuentas_Afectadas')),
+    actualizado: toBoolFlag(getFieldCI(obj, 'actualizado', 'Actualizado', 'updated', 'applied')),
+    mensaje: msgRaw !== undefined ? String(msgRaw).trim() : undefined,
+  };
+}
+
+function normalizeImpedimentList(raw: unknown): GestionCloseImpediment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: GestionCloseImpediment[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push({ mensaje: item.trim() });
+    } else if (item && typeof item === 'object') {
+      const o = item as Record<string, unknown>;
+      const mensaje = String(
+        getFieldCI(o, 'mensaje', 'Mensaje', 'message', 'descripcion', 'Descripcion', 'texto', 'motivo', 'error') ?? ''
+      ).trim();
+      if (!mensaje) continue;
+      const codigoRaw = getFieldCI(o, 'codigo', 'Codigo', 'code', 'tipo', 'Tipo');
+      const detalleRaw = getFieldCI(o, 'detalle', 'Detalle', 'detail');
+      out.push({
+        codigo: codigoRaw !== undefined ? String(codigoRaw).trim() : undefined,
+        mensaje,
+        detalle: detalleRaw !== undefined ? String(detalleRaw).trim() : undefined,
+      });
+    }
+  }
+  return out;
+}
+
+export function normalizeGestionClosePreview(
+  raw: unknown,
+  fallback?: {
+    gestionId?: string;
+    gestionNombre?: string;
+    tcSolicitado?: number | null;
+    contabilizarDiferenciasSolicitado?: boolean;
+  }
+): GestionClosePreviewData {
+  const root = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const obj =
+    root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root;
+
+  const gestionObj =
+    obj.gestion && typeof obj.gestion === 'object' && !Array.isArray(obj.gestion)
+      ? (obj.gestion as Record<string, unknown>)
+      : null;
+  const difObj =
+    (obj.diferenciasCambio ?? obj.diferenciasCambiarias ?? obj.revaluacion ?? obj.tcResumen) &&
+    typeof (obj.diferenciasCambio ?? obj.diferenciasCambiarias ?? obj.revaluacion ?? obj.tcResumen) === 'object'
+      ? ((obj.diferenciasCambio ?? obj.diferenciasCambiarias ?? obj.revaluacion ?? obj.tcResumen) as Record<string, unknown>)
+      : null;
+  const iglesiaObj =
+    obj.iglesia && typeof obj.iglesia === 'object' && !Array.isArray(obj.iglesia)
+      ? (obj.iglesia as Record<string, unknown>)
+      : null;
+  const resumenObj =
+    (obj.resumen ?? obj.resultados ?? obj.cierre) &&
+    typeof (obj.resumen ?? obj.resultados ?? obj.cierre) === 'object'
+      ? ((obj.resumen ?? obj.resultados ?? obj.cierre) as Record<string, unknown>)
+      : null;
+
+  const gestionIdRaw =
+    getFieldCI(obj, 'gestionId', 'ID_Gestion', 'idGestion') ??
+    (gestionObj ? getFieldCI(gestionObj, 'ID_Gestion', 'idGestion', 'id') : undefined) ??
+    (typeof obj.gestion === 'string' ? obj.gestion : undefined) ??
+    fallback?.gestionId ??
+    '';
+  const gestionId = String(gestionIdRaw).trim();
+
+  const gestionNombreRaw =
+    getFieldCI(obj, 'gestionNombre', 'nombreGestion', 'Anio', 'anio') ??
+    (gestionObj ? getFieldCI(gestionObj, 'Anio', 'anio', 'Nombre', 'nombre', 'id') : undefined) ??
+    fallback?.gestionNombre ??
+    gestionId;
+  const gestionNombre = cleanGestionDisplayName(String(gestionNombreRaw || '').trim(), gestionId);
+  const anioNum = toNullableNumber(
+    getFieldCI(obj, 'anio', 'Anio', 'year') ?? (gestionObj ? getFieldCI(gestionObj, 'Anio', 'anio', 'year') : undefined)
+  );
+  const anioMatch = gestionNombre.match(/\b(20\d{2}|19\d{2})\b/);
+  const anio = anioNum !== null ? Math.trunc(anioNum) : anioMatch ? Number(anioMatch[1]) : null;
+
+  const tcSugerido = toNullableNumber(
+    getFieldCI(
+      obj,
+      'tcSugerido',
+      'TC_Sugerido',
+      'tcCierreSugerido',
+      'TC_Cierre_Sugerido',
+      'tcCierre',
+      'TC_Cierre',
+      'tcAplicado',
+      'TC_Aplicado',
+      'tc'
+    ) ??
+      (difObj ? getFieldCI(difObj, 'tcSugerido', 'tcCierre', 'tcNuevo', 'tc') : undefined)
+  );
+
+  const tcAplicado =
+    toNullableNumber(
+      getFieldCI(obj, 'tcAplicado', 'TC_Aplicado', 'tcCierre', 'TC_Cierre', 'tcSimulado', 'tc') ??
+        (difObj ? getFieldCI(difObj, 'tcAplicado', 'tcCierre', 'tcNuevo', 'tc') : undefined)
+    ) ??
+    fallback?.tcSolicitado ??
+    tcSugerido;
+
+  const tcVigenteActual = toNullableNumber(
+    getFieldCI(obj, 'tcVigente', 'TC_Vigente', 'tcVigenteActual', 'tcActual', 'TC_Actual') ??
+      (difObj ? getFieldCI(difObj, 'tcVigente', 'tcActual') : undefined)
+  );
+
+  const explicitContabilizar = toBoolFlag(
+    getFieldCI(
+      obj,
+      'contabilizarDiferencias',
+      'contabilizarDiferenciasCambiarias',
+      'incluirDiferenciasCambio',
+      'aplicarDiferenciasCambio'
+    ) ??
+      (difObj
+        ? getFieldCI(difObj, 'contabilizar', 'contabilizarDiferencias', 'aplicar', 'habilitado')
+        : undefined)
+  );
+  const contabilizarDiferencias =
+    explicitContabilizar !== undefined ? explicitContabilizar : fallback?.contabilizarDiferenciasSolicitado;
+
+  const totalIngresosBs = toNullableNumber(
+    getFieldCI(obj, 'totalIngresosBs', 'ingresosBs', 'ingresosTotalesBs', 'totalIngresos') ??
+      (resumenObj
+        ? getFieldCI(resumenObj, 'totalIngresosBs', 'ingresosBs', 'ingresosTotalesBs', 'totalIngresos')
+        : undefined)
+  );
+  const totalIngresosUsd = toNullableNumber(
+    getFieldCI(obj, 'totalIngresosUsd', 'ingresosUsd', 'ingresosTotalesUsd') ??
+      (resumenObj
+        ? getFieldCI(resumenObj, 'totalIngresosUsd', 'ingresosUsd', 'ingresosTotalesUsd')
+        : undefined)
+  );
+  const totalGastosBs = toNullableNumber(
+    getFieldCI(obj, 'totalGastosBs', 'gastosBs', 'gastosTotalesBs', 'egresosBs', 'totalGastos') ??
+      (resumenObj
+        ? getFieldCI(resumenObj, 'totalGastosBs', 'gastosBs', 'gastosTotalesBs', 'egresosBs', 'totalGastos')
+        : undefined)
+  );
+  const totalGastosUsd = toNullableNumber(
+    getFieldCI(obj, 'totalGastosUsd', 'gastosUsd', 'gastosTotalesUsd', 'egresosUsd') ??
+      (resumenObj
+        ? getFieldCI(resumenObj, 'totalGastosUsd', 'gastosUsd', 'gastosTotalesUsd', 'egresosUsd')
+        : undefined)
+  );
+
+  const rawGananciaCambioBs =
+    toNullableNumber(
+      getFieldCI(
+        obj,
+        'gananciaCambioBs',
+        'gananciasCambioBs',
+        'gananciaDiferenciaCambioBs',
+        'gananciasDiferenciaCambioBs',
+        'gananciaDiferenciaCambiariaBs',
+        'gananciasDiferenciaCambiariaBs',
+        'gananciasDiferenciasCambiariasBs',
+        'gananciaTcBs',
+        'gananciaBs'
+      ) ??
+        (difObj
+          ? getFieldCI(difObj, 'gananciaBs', 'gananciaCambioBs', 'gananciasBs', 'ganancia')
+          : undefined) ??
+        (resumenObj
+          ? getFieldCI(resumenObj, 'gananciaCambioBs', 'gananciasCambioBs', 'gananciaBs')
+          : undefined)
+    ) ?? 0;
+
+  const perdidaCambioRaw =
+    toNullableNumber(
+      getFieldCI(
+        obj,
+        'perdidaCambioBs',
+        'perdidasCambioBs',
+        'perdidaDiferenciaCambioBs',
+        'perdidasDiferenciaCambioBs',
+        'perdidaDiferenciaCambiariaBs',
+        'perdidasDiferenciaCambiariaBs',
+        'perdidasDiferenciasCambiariasBs',
+        'perdidaTcBs',
+        'perdidaBs'
+      ) ??
+        (difObj
+          ? getFieldCI(difObj, 'perdidaBs', 'perdidaCambioBs', 'perdidasBs', 'perdida')
+          : undefined) ??
+        (resumenObj
+          ? getFieldCI(resumenObj, 'perdidaCambioBs', 'perdidasCambioBs', 'perdidaBs')
+          : undefined)
+    ) ?? 0;
+  const rawPerdidaCambioBs = Math.abs(perdidaCambioRaw);
+
+  const rawGananciaCambioUsd = toNullableNumber(
+    getFieldCI(
+      obj,
+      'gananciaCambioUsd',
+      'gananciasCambioUsd',
+      'gananciaDiferenciaCambioUsd',
+      'gananciasDiferenciaCambioUsd',
+      'gananciaDiferenciaCambiariaUsd',
+      'gananciasDiferenciaCambiariaUsd',
+      'gananciasDiferenciasCambiariasUsd'
+    ) ??
+      (difObj ? getFieldCI(difObj, 'gananciaUsd', 'gananciaCambioUsd') : undefined)
+  );
+  const perdidaCambioUsdRaw = toNullableNumber(
+    getFieldCI(
+      obj,
+      'perdidaCambioUsd',
+      'perdidasCambioUsd',
+      'perdidaDiferenciaCambioUsd',
+      'perdidasDiferenciaCambioUsd',
+      'perdidaDiferenciaCambiariaUsd',
+      'perdidasDiferenciaCambiariaUsd',
+      'perdidasDiferenciasCambiariasUsd'
+    ) ??
+      (difObj ? getFieldCI(difObj, 'perdidaUsd', 'perdidaCambioUsd') : undefined)
+  );
+  const rawPerdidaCambioUsd = perdidaCambioUsdRaw !== null ? Math.abs(perdidaCambioUsdRaw) : null;
+
+  const fxBooked = contabilizarDiferencias !== false;
+  const gananciaCambioBs = fxBooked ? rawGananciaCambioBs : 0;
+  const perdidaCambioBs = fxBooked ? rawPerdidaCambioBs : 0;
+  const gananciaCambioUsd = fxBooked ? rawGananciaCambioUsd : rawGananciaCambioUsd !== null ? 0 : null;
+  const perdidaCambioUsd = fxBooked ? rawPerdidaCambioUsd : rawPerdidaCambioUsd !== null ? 0 : null;
+
+  const resultadoCambioNetoBs = fxBooked
+    ? (toNullableNumber(
+        getFieldCI(
+          obj,
+          'resultadoCambioNetoBs',
+          'diferenciaCambioNetaBs',
+          'netoCambioBs',
+          'diferenciaCambiariaNetaBs',
+          'ajusteCambiarioNetoBs'
+        ) ??
+          (difObj ? getFieldCI(difObj, 'resultadoNetoBs', 'netoBs', 'diferenciaNetaBs', 'ajusteNetoBs') : undefined)
+      ) ?? Math.round((gananciaCambioBs - perdidaCambioBs) * 100) / 100)
+    : 0;
+
+  const rawResultadoCambioNetoUsd = toNullableNumber(
+    getFieldCI(obj, 'resultadoCambioNetoUsd', 'diferenciaCambioNetaUsd', 'netoCambioUsd') ??
+      (difObj ? getFieldCI(difObj, 'resultadoNetoUsd', 'netoUsd', 'diferenciaNetaUsd') : undefined)
+  );
+  const resultadoCambioNetoUsd = fxBooked
+    ? rawResultadoCambioNetoUsd
+    : rawResultadoCambioNetoUsd !== null
+      ? 0
+      : null;
+
+  const resultadoAntesCierreBs =
+    toNullableNumber(
+      getFieldCI(
+        obj,
+        'resultadoAntesCierreBs',
+        'resultadoPrevioCierreBs',
+        'resultadoAntesBs',
+        'resultadoOperativoBs',
+        'resultadoSinCierreBs',
+        'resultadoAntesDiferenciasBs'
+      ) ??
+        (resumenObj
+          ? getFieldCI(
+              resumenObj,
+              'resultadoAntesCierreBs',
+              'resultadoPrevioCierreBs',
+              'resultadoAntesBs'
+            )
+          : undefined)
+    ) ?? 0;
+
+  const resultadoAntesCierreUsd = toNullableNumber(
+    getFieldCI(
+      obj,
+      'resultadoAntesCierreUsd',
+      'resultadoPrevioCierreUsd',
+      'resultadoAntesUsd',
+      'resultadoOperativoUsd',
+      'resultadoSinCierreUsd'
+    ) ??
+      (resumenObj
+        ? getFieldCI(
+            resumenObj,
+            'resultadoAntesCierreUsd',
+            'resultadoPrevioCierreUsd',
+            'resultadoAntesUsd'
+          )
+        : undefined)
+  );
+
+  const resultadoConCambioBs = toNullableNumber(
+    getFieldCI(obj, 'resultadoConCambioBs', 'resultadoDespuesCambioBs', 'resultadoPostCambioBs') ??
+      (resumenObj
+        ? getFieldCI(resumenObj, 'resultadoConCambioBs', 'resultadoDespuesCambioBs')
+        : undefined)
+  );
+  const resultadoConCambioUsd = toNullableNumber(
+    getFieldCI(obj, 'resultadoConCambioUsd', 'resultadoDespuesCambioUsd', 'resultadoPostCambioUsd') ??
+      (resumenObj
+        ? getFieldCI(resumenObj, 'resultadoConCambioUsd', 'resultadoDespuesCambioUsd')
+        : undefined)
+  );
+
+  const deboIglesiaBs = toNullableNumber(
+    getFieldCI(obj, 'deboIglesiaBs', 'diezmoCalculadoBs', 'obligacionIglesiaBs') ??
+      (iglesiaObj ? getFieldCI(iglesiaObj, 'deboBs', 'calculadoBs', 'obligacionBs') : undefined)
+  );
+  const deboIglesiaUsd = toNullableNumber(
+    getFieldCI(obj, 'deboIglesiaUsd', 'diezmoCalculadoUsd', 'obligacionIglesiaUsd') ??
+      (iglesiaObj ? getFieldCI(iglesiaObj, 'deboUsd', 'calculadoUsd', 'obligacionUsd') : undefined)
+  );
+  const entregadoIglesiaBs = toNullableNumber(
+    getFieldCI(obj, 'entregadoIglesiaBs', 'pagadoIglesiaBs', 'aportadoIglesiaBs') ??
+      (iglesiaObj ? getFieldCI(iglesiaObj, 'entregadoBs', 'pagadoBs', 'aportadoBs') : undefined)
+  );
+  const entregadoIglesiaUsd = toNullableNumber(
+    getFieldCI(obj, 'entregadoIglesiaUsd', 'pagadoIglesiaUsd', 'aportadoIglesiaUsd') ??
+      (iglesiaObj ? getFieldCI(iglesiaObj, 'entregadoUsd', 'pagadoUsd', 'aportadoUsd') : undefined)
+  );
+
+  const pendienteIglesiaBs =
+    toNullableNumber(
+      getFieldCI(
+        obj,
+        'pendienteIglesiaBs',
+        'iglesiaPendienteBs',
+        'pendienteDiezmoBs',
+        'transferenciaIglesiaBs',
+        'transferidoPasivoIglesiaBs'
+      ) ??
+        (iglesiaObj
+          ? getFieldCI(
+              iglesiaObj,
+              'pendienteBs',
+              'quedaPorEntregarBs',
+              'pendienteGestionBs',
+              'transferirPasivoBs',
+              'montoBs'
+            )
+          : undefined) ??
+        (resumenObj ? getFieldCI(resumenObj, 'pendienteIglesiaBs', 'iglesiaPendienteBs') : undefined)
+    ) ?? 0;
+
+  const pendienteIglesiaUsd = toNullableNumber(
+    getFieldCI(obj, 'pendienteIglesiaUsd', 'iglesiaPendienteUsd', 'pendienteDiezmoUsd') ??
+      (iglesiaObj
+        ? getFieldCI(iglesiaObj, 'pendienteUsd', 'quedaPorEntregarUsd', 'montoUsd')
+        : undefined)
+  );
+
+  const ajusteIglesiaAnteriorBs = toNullableNumber(
+    getFieldCI(obj, 'ajusteIglesiaAnteriorBs', 'ajusteGestionesAnterioresBs', 'diferenciaAnteriorBs') ??
+      (iglesiaObj
+        ? getFieldCI(iglesiaObj, 'ajusteGestionesAnterioresBs', 'diferenciaAnteriorBs', 'ajusteAnteriorBs')
+        : undefined)
+  );
+  const ajusteIglesiaAnteriorUsd = toNullableNumber(
+    getFieldCI(obj, 'ajusteIglesiaAnteriorUsd', 'ajusteGestionesAnterioresUsd', 'diferenciaAnteriorUsd') ??
+      (iglesiaObj
+        ? getFieldCI(iglesiaObj, 'ajusteGestionesAnterioresUsd', 'diferenciaAnteriorUsd', 'ajusteAnteriorUsd')
+        : undefined)
+  );
+
+  const saldoFavorIglesiaBs = toNullableNumber(
+    getFieldCI(obj, 'saldoFavorIglesiaBs', 'saldoFavorBs') ??
+      (iglesiaObj ? getFieldCI(iglesiaObj, 'saldoFavorBs', 'saldoAFavorBs') : undefined)
+  );
+  const saldoFavorIglesiaUsd = toNullableNumber(
+    getFieldCI(obj, 'saldoFavorIglesiaUsd', 'saldoFavorUsd') ??
+      (iglesiaObj ? getFieldCI(iglesiaObj, 'saldoFavorUsd', 'saldoAFavorUsd') : undefined)
+  );
+
+  const explicitResultadoAnualBs = toNullableNumber(
+    getFieldCI(
+      obj,
+      'resultadoAnualDefinitivoBs',
+      'resultadoAnualBs',
+      'resultadoDefinitivoBs',
+      'resultadoFinalBs',
+      'resultadoCierreBs',
+      'resultadoBs'
+    ) ??
+      (resumenObj
+        ? getFieldCI(
+            resumenObj,
+            'resultadoAnualDefinitivoBs',
+            'resultadoAnualBs',
+            'resultadoDefinitivoBs',
+            'resultadoFinalBs',
+            'resultadoBs'
+          )
+        : undefined)
+  );
+  const resultadoAnualBs =
+    explicitResultadoAnualBs !== null
+      ? explicitResultadoAnualBs
+      : fxBooked
+        ? Math.round((resultadoAntesCierreBs + gananciaCambioBs - perdidaCambioBs) * 100) / 100
+        : resultadoAntesCierreBs;
+
+  const resultadoAnualUsd = toNullableNumber(
+    getFieldCI(
+      obj,
+      'resultadoAnualDefinitivoUsd',
+      'resultadoAnualUsd',
+      'resultadoDefinitivoUsd',
+      'resultadoFinalUsd',
+      'resultadoCierreUsd',
+      'resultadoUsd'
+    ) ??
+      (resumenObj
+        ? getFieldCI(
+            resumenObj,
+            'resultadoAnualDefinitivoUsd',
+            'resultadoAnualUsd',
+            'resultadoDefinitivoUsd',
+            'resultadoFinalUsd',
+            'resultadoUsd'
+          )
+        : undefined)
+  );
+
+  const cuentasRevaluadas = toNullableNumber(
+    getFieldCI(obj, 'cuentasRevaluadas', 'cuentasAfectadas', 'cantidadCuentas') ??
+      (difObj ? getFieldCI(difObj, 'cuentasAfectadas', 'cuentasRevaluadas') : undefined)
+  );
+
+  // Collect any additional numeric monetary amounts returned by the backend that are not in the standard mapped keys
+  const KNOWN_PREVIEW_KEYS = new Set([
+    'anio',
+    'year',
+    'tcsugerido',
+    'tc_sugerido',
+    'tccierresugerido',
+    'tc_cierre_sugerido',
+    'tccierre',
+    'tc_cierre',
+    'tcaplicado',
+    'tc_aplicado',
+    'tcsimulado',
+    'tc',
+    'tcvigente',
+    'tc_vigente',
+    'tcvigenteactual',
+    'tcactual',
+    'tc_actual',
+    'totalingresosbs',
+    'ingresosbs',
+    'ingresostotalesbs',
+    'totalingresos',
+    'totalingresosusd',
+    'ingresosusd',
+    'ingresostotalesusd',
+    'totalgastosbs',
+    'gastosbs',
+    'gastostotalesbs',
+    'egresosbs',
+    'totalgastos',
+    'totalgastosusd',
+    'gastosusd',
+    'gastostotalesusd',
+    'egresosusd',
+    'gananciacambiobs',
+    'gananciascambiobs',
+    'gananciadiferenciacambiobs',
+    'gananciasdiferenciacambiobs',
+    'gananciasdiferenciascambiariasbs',
+    'gananciatcbs',
+    'gananciabs',
+    'gananciacambiousd',
+    'gananciascambiousd',
+    'gananciadiferenciacambiousd',
+    'gananciasdiferenciacambiousd',
+    'gananciasdiferenciascambiariasusd',
+    'perdidacambiobs',
+    'perdidascambiobs',
+    'perdidadiferenciacambiobs',
+    'perdidasdiferenciacambiobs',
+    'perdidasdiferenciascambiariasbs',
+    'perdidatcbs',
+    'perdidabs',
+    'perdidacambiousd',
+    'perdidascambiousd',
+    'perdidadiferenciacambiousd',
+    'perdidasdiferenciacambiousd',
+    'perdidasdiferenciascambiariasusd',
+    'resultadocambionetobs',
+    'diferenciacambionetabs',
+    'netocambiobs',
+    'diferenciacambiarianetabs',
+    'resultadocambionetousd',
+    'diferenciacambionetausd',
+    'netocambiousd',
+    'resultadoantescierrebs',
+    'resultadopreviocierrebs',
+    'resultadoantesbs',
+    'resultadooperativobs',
+    'resultadosincierrebs',
+    'resultadoantesdiferenciasbs',
+    'resultadoantescierreusd',
+    'resultadopreviocierreusd',
+    'resultadoantesusd',
+    'resultadooperativousd',
+    'resultadosincierreusd',
+    'resultadoconcambiobs',
+    'resultadodespuescambiobs',
+    'resultadopostcambiobs',
+    'resultadoconcambiousd',
+    'resultadodespuescambiousd',
+    'resultadopostcambiousd',
+    'deboiglesiabs',
+    'diezmocalculadobs',
+    'obligacioniglesiabs',
+    'deboiglesiausd',
+    'diezmocalculadousd',
+    'obligacioniglesiausd',
+    'entregadoiglesiabs',
+    'pagadoiglesiabs',
+    'aportadoiglesiabs',
+    'entregadoiglesiausd',
+    'pagadoiglesiausd',
+    'aportadoiglesiausd',
+    'pendienteiglesiabs',
+    'iglesiapendientebs',
+    'pendientediezmobs',
+    'transferenciaiglesiabs',
+    'transferidopasivoiglesiabs',
+    'pendienteiglesiausd',
+    'iglesiapendienteusd',
+    'pendientediezmousd',
+    'ajusteiglesiaanteriorbs',
+    'ajustegestionesanterioresbs',
+    'ajusteiglesiaanteriorusd',
+    'ajustegestionesanterioresusd',
+    'saldofavoriglesiabs',
+    'saldofavorbs',
+    'saldofavoriglesiausd',
+    'saldofavorusd',
+    'resultadoanualdefinitivobs',
+    'resultadoanualbs',
+    'resultadodefinitivobs',
+    'resultadofinalbs',
+    'resultadocierrebs',
+    'resultadobs',
+    'resultadoanualdefinitivousd',
+    'resultadoanualusd',
+    'resultadodefinitivousd',
+    'resultadofinalusd',
+    'resultadocierreusd',
+    'resultadousd',
+    'cuentasrevaluadas',
+    'cuentasafectadas',
+    'cantidadcuentas',
+    'revision',
+    'version',
+  ]);
+
+  const extraMap = new Map<string, { clave: string; etiqueta: string; valorBs: number | null; valorUsd: number | null }>();
+  const scanExtraSource = (src: Record<string, unknown> | null) => {
+    if (!src) return;
+    for (const [k, v] of Object.entries(src)) {
+      if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+      const lower = k.toLowerCase();
+      if (KNOWN_PREVIEW_KEYS.has(lower)) continue;
+      if (lower.startsWith('id_') || lower.endsWith('id') || lower.includes('cantidad') || lower.includes('count')) {
+        continue;
+      }
+      const isBs = lower.endsWith('bs') || lower.endsWith('_bs');
+      const isUsd = lower.endsWith('usd') || lower.endsWith('_usd');
+      if (!isBs && !isUsd) continue;
+      const baseKey = k.replace(/(_?bs|_?usd)$/i, '');
+      const baseNorm = baseKey.toLowerCase();
+      const label = baseKey
+        .replace(/_/g, ' ')
+        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .trim()
+        .replace(/^\w/, (c) => c.toUpperCase());
+      const existing = extraMap.get(baseNorm) ?? {
+        clave: baseNorm,
+        etiqueta: label || k,
+        valorBs: null,
+        valorUsd: null,
+      };
+      if (isBs) existing.valorBs = v;
+      if (isUsd) existing.valorUsd = v;
+      extraMap.set(baseNorm, existing);
+    }
+  };
+  scanExtraSource(obj);
+  scanExtraSource(resumenObj);
+  const extraImportes = Array.from(extraMap.values());
+
+  const impedimentos = normalizeImpedimentList(
+    getFieldCI(obj, 'impedimentos', 'bloqueos', 'errores', 'impedimentosCierre')
+  );
+
+  const rawWarn = getFieldCI(obj, 'advertencias', 'warnings', 'avisos');
+  const advertencias = Array.isArray(rawWarn)
+    ? rawWarn
+        .map((w) =>
+          typeof w === 'string'
+            ? w.trim()
+            : w && typeof w === 'object'
+              ? String(getFieldCI(w as Record<string, unknown>, 'mensaje', 'message', 'descripcion') ?? '').trim()
+              : ''
+        )
+        .filter(Boolean)
+    : [];
+
+  const explicitPuede = toBoolFlag(
+    getFieldCI(obj, 'puedeCerrar', 'puede_cerrar', 'permitido', 'habilitado', 'valido', 'okParaCerrar')
+  );
+  // Strict gating: enable close ONLY when backend explicitly indicates puedeCerrar=true and returns zero impediments
+  const puedeCerrar = explicitPuede === true && impedimentos.length === 0;
+
+  return {
+    gestionId,
+    gestionNombre,
+    anio,
+    puedeCerrar,
+    contabilizarDiferencias,
+    tcSugerido: tcSugerido !== null && tcSugerido > 0 ? tcSugerido : null,
+    tcAplicado: tcAplicado !== null && tcAplicado > 0 ? tcAplicado : null,
+    tcVigenteActual: tcVigenteActual !== null && tcVigenteActual > 0 ? tcVigenteActual : null,
+    totalIngresosBs,
+    totalIngresosUsd,
+    totalGastosBs,
+    totalGastosUsd,
+    gananciaCambioBs,
+    gananciaCambioUsd,
+    perdidaCambioBs,
+    perdidaCambioUsd,
+    resultadoCambioNetoBs,
+    resultadoCambioNetoUsd,
+    resultadoAntesCierreBs,
+    resultadoAntesCierreUsd,
+    resultadoConCambioBs,
+    resultadoConCambioUsd,
+    deboIglesiaBs,
+    deboIglesiaUsd,
+    entregadoIglesiaBs,
+    entregadoIglesiaUsd,
+    pendienteIglesiaBs,
+    pendienteIglesiaUsd,
+    ajusteIglesiaAnteriorBs,
+    ajusteIglesiaAnteriorUsd,
+    saldoFavorIglesiaBs,
+    saldoFavorIglesiaUsd,
+    resultadoAnualBs,
+    resultadoAnualUsd,
+    cuentasRevaluadas,
+    ...(extraImportes.length > 0 ? { extraImportes } : {}),
+    impedimentos,
+    advertencias,
+    raw: obj,
+  };
+}
+
+export function normalizeGestionCloseResult(
+  raw: unknown,
+  fallbackGestionId = ''
+): GestionCloseResultData {
+  const root = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const obj =
+    root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root;
+
+  const cerradaObj =
+    (obj.gestionCerrada ?? obj.gestion) &&
+    typeof (obj.gestionCerrada ?? obj.gestion) === 'object' &&
+    !Array.isArray(obj.gestionCerrada ?? obj.gestion)
+      ? ((obj.gestionCerrada ?? obj.gestion) as Record<string, unknown>)
+      : null;
+
+  const rawNextCandidate =
+    obj.siguienteGestion ?? obj.gestionSiguiente ?? obj.nuevaGestion ?? obj.gestionActiva;
+  const siguienteObj =
+    rawNextCandidate && typeof rawNextCandidate === 'object' && !Array.isArray(rawNextCandidate)
+      ? (rawNextCandidate as Record<string, unknown>)
+      : null;
+
+  const extractPrimitiveId = (val: unknown): string | undefined => {
+    if (typeof val === 'string' && val.trim()) return val.trim();
+    if (typeof val === 'number' && Number.isFinite(val)) return String(Math.trunc(val));
+    return undefined;
+  };
+
+  const gestionCerradaId = String(
+    extractPrimitiveId(obj.gestionCerrada) ??
+      getFieldCI(obj, 'gestionCerradaId', 'idGestionCerrada', 'gestionId', 'ID_Gestion') ??
+      (cerradaObj ? getFieldCI(cerradaObj, 'ID_Gestion', 'idGestion', 'id') : undefined) ??
+      fallbackGestionId
+  ).trim();
+
+  const siguienteIdRaw =
+    extractPrimitiveId(obj.siguienteGestion) ??
+    getFieldCI(
+      obj,
+      'siguienteGestionId',
+      'gestionSiguienteId',
+      'nuevaGestionId',
+      'gestionActivaId',
+      'nextGestionId'
+    ) ??
+    (siguienteObj ? getFieldCI(siguienteObj, 'ID_Gestion', 'idGestion', 'id', 'gestion', 'anio', 'Anio') : undefined) ??
+    extractPrimitiveId(obj.gestionSiguiente) ??
+    extractPrimitiveId(obj.nuevaGestion) ??
+    extractPrimitiveId(obj.gestionActiva);
+
+  const gestionSiguienteId =
+    siguienteIdRaw !== undefined && siguienteIdRaw !== null
+      ? String(siguienteIdRaw).trim() || undefined
+      : undefined;
+  const siguienteNombreRaw =
+    (siguienteObj ? getFieldCI(siguienteObj, 'Anio', 'anio', 'Nombre', 'nombre', 'id') : undefined) ??
+    gestionSiguienteId;
+  const gestionSiguienteNombre =
+    siguienteNombreRaw !== undefined && gestionSiguienteId
+      ? cleanGestionDisplayName(String(siguienteNombreRaw), gestionSiguienteId)
+      : undefined;
+
+  const creoNuevaGestion = toBoolFlag(
+    getFieldCI(obj, 'creoNuevaGestion', 'nuevaGestionCreada', 'createdNextGestion')
+  );
+  const contabilizarDiferencias = toBoolFlag(
+    getFieldCI(obj, 'contabilizarDiferencias', 'contabilizarDiferenciasCambiarias')
+  );
+
+  const tcCierre = toNullableNumber(
+    getFieldCI(obj, 'tcCierre', 'TC_Cierre', 'tcAplicado', 'TC_Aplicado') ??
+      (cerradaObj ? getFieldCI(cerradaObj, 'TC_Cierre', 'tcCierre') : undefined)
+  );
+  const tcVigente = toNullableNumber(
+    getFieldCI(obj, 'tcVigente', 'TC_Vigente', 'tcActual')
+  );
+  const resultadoAnualBs = toNullableNumber(
+    getFieldCI(obj, 'resultadoAnualBs', 'resultadoDefinitivoBs', 'resultadoCierreBs', 'resultadoBs') ??
+      (cerradaObj ? getFieldCI(cerradaObj, 'Resultado_Anual_Bs', 'resultadoAnualBs') : undefined)
+  );
+  const resultadoAnualUsd = toNullableNumber(
+    getFieldCI(obj, 'resultadoAnualUsd', 'resultadoDefinitivoUsd', 'resultadoCierreUsd', 'resultadoUsd') ??
+      (cerradaObj ? getFieldCI(cerradaObj, 'Resultado_Anual_USD', 'resultadoAnualUsd') : undefined)
+  );
+  const asientoCierreRaw = getFieldCI(obj, 'asientoCierreId', 'ID_Asiento_Cierre', 'asientoId');
+  const msgRaw = getFieldCI(obj, 'mensaje', 'Mensaje', 'message');
+
+  return {
+    gestionCerradaId,
+    siguienteGestion: gestionSiguienteId,
+    gestionSiguienteId,
+    gestionSiguienteNombre,
+    creoNuevaGestion,
+    contabilizarDiferencias,
+    tcCierre: tcCierre !== null && tcCierre > 0 ? tcCierre : null,
+    tcVigente: tcVigente !== null && tcVigente > 0 ? tcVigente : null,
+    resultadoAnualBs,
+    resultadoAnualUsd,
+    asientoCierreId: asientoCierreRaw !== undefined ? String(asientoCierreRaw).trim() : undefined,
+    mensaje: msgRaw !== undefined ? String(msgRaw).trim() : undefined,
+    raw: obj,
+  };
+}
+
+export function normalizeGestionReopenResult(
+  raw: unknown,
+  fallbackGestionId = ''
+): GestionReopenResultData {
+  const root = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const obj =
+    root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root;
+
+  const gestionObj =
+    obj.gestion && typeof obj.gestion === 'object' && !Array.isArray(obj.gestion)
+      ? (obj.gestion as Record<string, unknown>)
+      : null;
+
+  const gestionId = String(
+    getFieldCI(obj, 'gestionId', 'ID_Gestion', 'idGestion') ??
+      (gestionObj ? getFieldCI(gestionObj, 'ID_Gestion', 'idGestion', 'id') : undefined) ??
+      fallbackGestionId
+  ).trim();
+
+  const impedimentos = normalizeImpedimentList(
+    getFieldCI(obj, 'impedimentos', 'bloqueos', 'errores')
+  );
+  const explicitReabierta = toBoolFlag(getFieldCI(obj, 'reabierta', 'Reabierta', 'abierta', 'ok'));
+  const msgRaw = getFieldCI(obj, 'mensaje', 'Mensaje', 'message');
+
+  return {
+    gestionId,
+    reabierta: explicitReabierta !== undefined ? explicitReabierta : impedimentos.length === 0,
+    impedimentos,
+    mensaje: msgRaw !== undefined ? String(msgRaw).trim() : undefined,
+    raw: obj,
+  };
+}
+
+export function normalizeGestionDeleteResult(
+  raw: unknown,
+  fallbackGestionId = ''
+): GestionDeleteResultData {
+  const root = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const obj =
+    root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root;
+
+  const gestionId = String(
+    getFieldCI(obj, 'gestionId', 'ID_Gestion', 'idGestion', 'gestionEliminada', 'id') ??
+      fallbackGestionId
+  ).trim();
+
+  const explicitEliminada = toBoolFlag(
+    getFieldCI(obj, 'eliminada', 'Eliminada', 'deleted', 'ok')
+  );
+  const activeObj =
+    obj.gestionActiva && typeof obj.gestionActiva === 'object' && !Array.isArray(obj.gestionActiva)
+      ? (obj.gestionActiva as Record<string, unknown>)
+      : null;
+  const activeIdRaw =
+    getFieldCI(obj, 'gestionActivaId', 'siguienteGestion', 'gestionSiguienteId') ??
+    (activeObj ? getFieldCI(activeObj, 'ID_Gestion', 'idGestion', 'id') : undefined) ??
+    (typeof obj.gestionActiva === 'string' && obj.gestionActiva.trim() ? obj.gestionActiva.trim() : undefined);
+  const msgRaw = getFieldCI(obj, 'mensaje', 'Mensaje', 'message');
+
+  return {
+    gestionId,
+    eliminada: explicitEliminada !== undefined ? explicitEliminada : true,
+    gestionActivaId:
+      activeIdRaw !== undefined && activeIdRaw !== null
+        ? String(activeIdRaw).trim() || undefined
+        : undefined,
+    mensaje: msgRaw !== undefined ? String(msgRaw).trim() : undefined,
+    raw: obj,
+  };
+}
+
+export function normalizeGestionCreateResult(
+  raw: unknown,
+  fallbackAnio?: number
+): import('../types/accounting').GestionCreateResultData {
+  const root = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const obj =
+    root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root;
+  const gObj =
+    obj.gestion && typeof obj.gestion === 'object' && !Array.isArray(obj.gestion)
+      ? (obj.gestion as Record<string, unknown>)
+      : null;
+
+  const anioNum =
+    toNullableNumber(
+      getFieldCI(obj, 'anio', 'Anio', 'year') ??
+        (gObj ? getFieldCI(gObj, 'anio', 'Anio', 'year') : undefined)
+    ) ?? (typeof fallbackAnio === 'number' && Number.isFinite(fallbackAnio) ? fallbackAnio : null);
+
+  const rawId =
+    getFieldCI(obj, 'gestionId', 'ID_Gestion', 'idGestion', 'id') ??
+    (gObj ? getFieldCI(gObj, 'ID_Gestion', 'idGestion', 'id') : undefined) ??
+    (typeof obj.gestion === 'string' && obj.gestion.trim() ? obj.gestion.trim() : undefined) ??
+    (anioNum !== null ? String(Math.trunc(anioNum)) : '');
+  const gestionId = String(rawId || '').trim();
+
+  const rawNombre =
+    getFieldCI(obj, 'nombre', 'Nombre') ??
+    (gObj ? getFieldCI(gObj, 'nombre', 'Nombre', 'Anio', 'anio') : undefined) ??
+    (anioNum !== null ? String(Math.trunc(anioNum)) : gestionId);
+  const rawEstado =
+    getFieldCI(obj, 'estado', 'Estado') ??
+    (gObj ? getFieldCI(gObj, 'estado', 'Estado') : undefined);
+  const msgRaw = getFieldCI(obj, 'mensaje', 'Mensaje', 'message');
+
+  return {
+    gestionId,
+    anio: anioNum !== null ? Math.trunc(anioNum) : null,
+    nombre: rawNombre !== undefined ? cleanGestionDisplayName(String(rawNombre), gestionId) : undefined,
+    estado: rawEstado !== undefined ? String(rawEstado).trim() : 'ABIERTA',
+    mensaje: msgRaw !== undefined ? String(msgRaw).trim() : undefined,
+    raw: obj,
+  };
+}

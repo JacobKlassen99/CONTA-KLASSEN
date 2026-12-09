@@ -1,16 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Banknote, CheckCircle2, Info, RefreshCw, X } from 'lucide-react';
 import { AccountCombobox } from '../components/AccountCombobox';
+import { ExcelExportButton } from '../components/ExcelExportButton';
+import { ReportPrintActions } from '../components/ReportPrintActions';
 import { EmptyStateBox, ErrorStateBox } from '../components/StateFeedback';
+import { StickyTableContainer } from '../components/ui/AppleUI';
 import { useI18n } from '../i18n/I18nContext';
 import {
   computeChurchModuleLocal,
   findIglesiaExpenseAccount,
   type ChurchViewData,
 } from '../local/accountingEngine';
+import { translateBackendValidationMessage } from '../local/gestionHelpers';
 import { formatMonetaryInput, formatRateInput } from '../local/historicoHelpers';
 import { normalizePreviewResponse } from '../local/normalizers';
-import { readConfigLocal, readGestionesLocal, useLocalDataVersion } from '../local/store';
+import {
+  isReportPendingBackgroundSync,
+  readConfigLocal,
+  readGestionesLocal,
+  useLocalDataVersion,
+} from '../local/store';
 import {
   confirmedMutations,
   fetchServerIglesiaList,
@@ -30,17 +39,20 @@ import {
   formatAmount,
   formatDateDisplay,
   formatGestionLabel,
+  formatRate,
   getAccountDisplayName,
   isAllGestiones,
   todayIsoDate,
   toNullableNumber,
 } from '../utils/format';
+import { exportIglesiaXlsx } from '../utils/excelExport';
 
 interface IglesiaViewProps {
   selectedGestion: string;
   activeGestion: string;
   accounts: AccountItem[];
   defaultTc: number | null;
+  tcFecha?: string;
 }
 
 function round2(n: number): number {
@@ -90,6 +102,23 @@ function resolveObligationAmountForCurrency(
   return obl.pendienteUsd ?? obl.montoUsd ?? null;
 }
 
+function formatVerifiedTimestamp(iso: string | null | undefined, lang: 'es' | 'de'): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat(lang === 'de' ? 'de-DE' : 'es-BO', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(d);
+  } catch {
+    return iso.slice(0, 16).replace('T', ' ');
+  }
+}
+
 type ChurchPaymentMode = 'current' | 'obligations';
 
 interface SummaryRowSpec {
@@ -100,6 +129,8 @@ interface SummaryRowSpec {
   usd: number | null | undefined;
   bold?: boolean;
   muted?: boolean;
+  signed?: boolean;
+  highlightCredit?: boolean;
 }
 
 export const IglesiaView: React.FC<IglesiaViewProps> = ({
@@ -107,6 +138,7 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
   activeGestion,
   accounts,
   defaultTc,
+  tcFecha,
 }) => {
   const { t, lang } = useI18n();
   const localVersion = useLocalDataVersion();
@@ -115,7 +147,10 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
   const [gestiones, setGestiones] = useState<GestionItem[]>([]);
   const [serverRecords, setServerRecords] = useState<ChurchRecordItem[] | null>(null);
   const [checkingServer, setCheckingServer] = useState(false);
+  const [syncingOfficial, setSyncingOfficial] = useState(false);
+  const [verificationPendingUpdate, setVerificationPendingUpdate] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
   // Payment modal state
@@ -176,6 +211,7 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
     let active = true;
     setServerRecords(null);
     setServerError(null);
+    setVerificationPendingUpdate(false);
     computeChurchModuleLocal(selectedGestion || '', activeGestion || undefined, defaultTc)
       .then((res) => {
         if (active) setModuleData(res);
@@ -188,56 +224,112 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
     };
   }, [selectedGestion, activeGestion, defaultTc, localVersion]);
 
-  // Background refresh of official iglesia.summary (single gestion) & global iglesia.obligations
+  const isPendingBgSync = isReportPendingBackgroundSync(selectedGestion);
+
+  // Background refresh of official iglesia.summary & global iglesia.obligations.
+  // In ALL mode, skips already-cached closed historical gestiones unless user clicks Consultar servidor.
   useEffect(() => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (isPendingBgSync) return;
     let cancelled = false;
     const syncOfficialChurch = async () => {
-      const targetGestion = isAllGestiones(selectedGestion) ? activeGestion : selectedGestion;
-      await refreshChurchModuleOfficial(targetGestion || undefined).catch(() => {});
-      if (!cancelled) {
-        await loadLocal();
+      setSyncingOfficial(true);
+      try {
+        const res = await refreshChurchModuleOfficial(
+          selectedGestion || undefined,
+          activeGestion || undefined,
+          { forceRefreshAllGestiones: false }
+        );
+        if (!cancelled) {
+          if (res.ok) {
+            setVerificationPendingUpdate(false);
+            await loadLocal();
+          } else {
+            setVerificationPendingUpdate(true);
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          setSyncingOfficial(false);
+        }
       }
     };
     void syncOfficialChurch();
     return () => {
       cancelled = true;
     };
-  }, [selectedGestion, activeGestion, loadLocal]);
+  }, [selectedGestion, activeGestion, isPendingBgSync, loadLocal]);
 
   const handleVerifyServer = async () => {
     if (!navigator.onLine) {
       setServerError(t.pwa.offlineNotice);
+      setVerificationPendingUpdate(true);
       return;
     }
     setServerError(null);
     setCheckingServer(true);
     const allMode = isAllGestiones(selectedGestion);
-    const targetGestion = allMode ? activeGestion : selectedGestion;
-    const [listRes] = await Promise.all([
+    const [refreshRes, listRes] = await Promise.all([
+      refreshChurchModuleOfficial(selectedGestion || undefined, activeGestion || undefined, {
+        forceRefreshAllGestiones: true,
+      }),
       fetchServerIglesiaList(allMode ? undefined : selectedGestion || undefined),
-      refreshChurchModuleOfficial(targetGestion || undefined),
     ]);
     setCheckingServer(false);
-    if (!listRes.ok) {
-      setServerError(listRes.error || t.common.errorTitle);
+
+    if (!refreshRes.ok) {
+      setVerificationPendingUpdate(true);
+      setServerError(
+        translateBackendValidationMessage(
+          refreshRes.error || t.common.errorTitle,
+          refreshRes.code,
+          lang
+        )
+      );
+      await loadLocal();
       return;
     }
+
+    if (!listRes.ok) {
+      setVerificationPendingUpdate(true);
+      setServerError(
+        translateBackendValidationMessage(listRes.error || t.common.errorTitle, listRes.code, lang)
+      );
+      await loadLocal();
+      return;
+    }
+
+    setVerificationPendingUpdate(false);
     if (listRes.data) {
       setServerRecords(listRes.data);
     }
     await loadLocal();
+    setSuccessNotice(t.iglesia.verificacionExitosa);
+    window.setTimeout(() => setSuccessNotice(null), 3500);
   };
 
   const summary = moduleData?.summary ?? null;
   const obligations = moduleData?.obligations ?? [];
   const records = serverRecords ?? moduleData?.records ?? [];
-  const isHistoricalGestion = Boolean(moduleData?.isHistoricalGestion);
+  const isAllMode = Boolean(moduleData?.isAllGestionesMode ?? isAllGestiones(selectedGestion));
+  const isHistoricalGestion = Boolean(moduleData?.isHistoricalGestion) && !isAllMode;
+  const consolidatedRows = moduleData?.consolidatedRows ?? [];
+
+  const resolvedActiveGestion = moduleData?.activeGestionId || activeGestion;
+  const currentOperationalGestion =
+    moduleData?.currentOperationalGestionId || resolvedActiveGestion;
+  const operationalGestionLabel = formatGestionLabel(currentOperationalGestion);
 
   const summaryTargetGestion =
     moduleData?.effectiveSummaryGestion ||
-    (isAllGestiones(selectedGestion) ? activeGestion : selectedGestion);
-  const summaryGestionLabel = formatGestionLabel(summaryTargetGestion);
+    (isAllMode ? 'ALL' : selectedGestion || resolvedActiveGestion);
+  const summaryGestionLabel = isAllMode ? '' : formatGestionLabel(summaryTargetGestion);
+  const cutoffYear = moduleData?.historicalCutoffYear ?? 2025;
+  const isViewingDifferentHistoricalYear =
+    !isAllMode &&
+    Boolean(summaryGestionLabel) &&
+    Boolean(operationalGestionLabel) &&
+    summaryGestionLabel !== operationalGestionLabel;
 
   const payableObligations = useMemo(
     () =>
@@ -261,114 +353,188 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
     [accounts, configData]
   );
 
-  const targetGestionObj = useMemo(
+  const activeGestionObj = useMemo(
     () =>
       gestiones.find(
-        (g) => g.id === summaryTargetGestion || g.nombre === summaryTargetGestion
+        (g) => g.id === currentOperationalGestion || g.nombre === currentOperationalGestion
       ) || null,
-    [gestiones, summaryTargetGestion]
+    [gestiones, currentOperationalGestion]
   );
 
   const currentPendingBs = round2(Math.max(0, moduleData?.pendienteGestionBs ?? 0));
-  const hasCurrentGestionPending =
-    !isHistoricalGestion && Boolean(summaryTargetGestion) && currentPendingBs > 0.005;
+  const hasCurrentGestionPending = Boolean(currentOperationalGestion) && currentPendingBs > 0.005;
   const hasPriorObligations = payableObligations.length > 0;
 
   const summaryRows = useMemo<SummaryRowSpec[]>(() => {
     if (!summary) return [];
 
-    if (isHistoricalGestion) {
+    // Consolidated "Todas las gestiones" summary — displays all 10 accounting concepts clearly
+    if (isAllMode) {
+      const recHistBs = summary.reconocidoHistoricoBs ?? 0;
+      const recHistUsd = summary.reconocidoHistoricoUsd ?? 0;
+      const transPasivoBs = summary.transferidoPasivoBs ?? moduleData?.transferredToLiabilityBs ?? 0;
+      const transPasivoUsd = summary.transferidoPasivoUsd ?? moduleData?.transferredToLiabilityUsd ?? 0;
+      const ajusteTotalBs = summary.ajusteGestionesAnterioresBs ?? 0;
+      const ajusteTotalUsd = summary.ajusteGestionesAnterioresUsd ?? 0;
+      const saldoFavorTotalBs = summary.saldoFavorBs ?? 0;
+      const saldoFavorTotalUsd = summary.saldoFavorUsd ?? 0;
+
       const rows: SummaryRowSpec[] = [
         {
-          key: 'calculadoHistorico',
-          label: t.iglesia.calculadoHistorico,
-          bs:
-            summary.calculadoHistoricoBs ??
-            summary.deboEntregarBs ??
-            summary.diezmoCalculadoBs ??
-            summary.baseCalculoBs,
-          usd:
-            summary.calculadoHistoricoUsd ??
-            summary.deboEntregarUsd ??
-            summary.diezmoCalculadoUsd ??
-            summary.baseCalculoUsd,
+          key: 'ingresosAcumulados',
+          label: t.iglesia.ingresosAcumulados,
+          bs: summary.ingresosSujetosBs,
+          usd: summary.ingresosSujetosUsd,
         },
         {
-          key: 'reconocidoHistorico',
-          label: t.iglesia.reconocidoHistorico,
-          bs: summary.reconocidoHistoricoBs,
-          usd: summary.reconocidoHistoricoUsd,
+          key: 'descuentosAcumulados',
+          label: t.iglesia.descuentosAcumulados,
+          bs: summary.descuentosBaseBs ?? 0,
+          usd: summary.descuentosBaseUsd ?? 0,
         },
         {
-          key: 'diferenciaRedondeo',
-          label: t.iglesia.diferenciaRedondeo,
-          bs: summary.diferenciaRedondeoBs,
-          usd: summary.diferenciaRedondeoUsd,
+          key: 'baseAcumulada',
+          label: t.iglesia.baseAcumulada,
+          bs: summary.baseCalculoBs,
+          usd: summary.baseCalculoUsd,
+        },
+        {
+          key: 'obligacionesGeneradas',
+          label: t.iglesia.obligacionesGeneradas,
+          bs: summary.deboEntregarBs ?? summary.diezmoCalculadoBs,
+          usd: summary.deboEntregarUsd ?? summary.diezmoCalculadoUsd,
+        },
+        {
+          key: 'reconocimientosHistoricos',
+          label: t.iglesia.reconocimientosHistoricos,
+          hint: t.iglesia.reconocimientoHint,
+          bs: recHistBs,
+          usd: recHistUsd,
           muted: true,
         },
         {
-          key: 'pagadoEfectivo',
-          label: t.iglesia.pagadoEfectivo,
+          key: 'pagosEfectuados',
+          label: t.iglesia.pagosEfectuados,
           hint: t.iglesia.pagadoEfectivoHint,
-          bs: summary.pagadoEfectivoBs ?? summary.entregadoBs ?? summary.aportadoBs,
-          usd: summary.pagadoEfectivoUsd ?? summary.entregadoUsd ?? summary.aportadoUsd,
+          bs: summary.pagadoEfectivoBs ?? summary.entregadoBs ?? 0,
+          usd: summary.pagadoEfectivoUsd ?? summary.entregadoUsd ?? 0,
         },
-      ];
-
-      const transBs = summary.transferidoPasivoBs ?? moduleData?.transferredToLiabilityBs;
-      const transUsd = summary.transferidoPasivoUsd ?? moduleData?.transferredToLiabilityUsd;
-      if ((transBs ?? 0) !== 0 || (transUsd ?? 0) !== 0) {
-        rows.push({
+        {
           key: 'transferidoPasivo',
           label: t.iglesia.transferidoPasivo,
-          bs: transBs,
-          usd: transUsd,
-        });
-      }
-
-      rows.push({
-        key: 'pendiente',
-        label: t.iglesia.pendiente,
-        bs: summary.pendienteBs ?? summary.quedaPorEntregarBs,
-        usd: summary.pendienteUsd ?? summary.quedaPorEntregarUsd,
-        bold: true,
-      });
+          bs: transPasivoBs,
+          usd: transPasivoUsd,
+        },
+        {
+          key: 'ajustesTotal',
+          label: t.iglesia.ajustesTotal,
+          bs: ajusteTotalBs,
+          usd: ajusteTotalUsd,
+          signed: true,
+        },
+        {
+          key: 'pasivoPendienteActual',
+          label: t.iglesia.pasivoPendienteActual,
+          bs: summary.saldoHistoricoBs ?? moduleData?.saldoHistoricoBs ?? 0,
+          usd: summary.saldoHistoricoUsd ?? moduleData?.saldoHistoricoUsd ?? 0,
+        },
+        {
+          key: 'pendienteTotalActual',
+          label: t.iglesia.pendienteTotalActual,
+          bs: summary.pendienteTotalBs ?? moduleData?.totalPendienteBs ?? 0,
+          usd: summary.pendienteTotalUsd ?? moduleData?.totalPendienteUsd ?? 0,
+          bold: true,
+        },
+        {
+          key: 'saldoFavor',
+          label: t.iglesia.saldoFavor,
+          bs: saldoFavorTotalBs,
+          usd: saldoFavorTotalUsd,
+          highlightCredit: saldoFavorTotalBs >= 0.005,
+          muted: saldoFavorTotalBs < 0.005,
+        },
+      ];
 
       return rows;
     }
 
-    const rows: SummaryRowSpec[] = [
-      {
-        key: 'ingresosSujetos',
-        label: t.iglesia.ingresosSujetos,
-        bs: summary.ingresosSujetosBs,
-        usd: summary.ingresosSujetosUsd,
-      },
-      {
-        key: 'descuentosBase',
-        label: t.iglesia.descuentosBase,
-        bs: summary.descuentosBaseBs ?? 0,
-        usd: summary.descuentosBaseUsd ?? 0,
-      },
-      {
-        key: 'baseCalculo',
-        label: t.iglesia.baseCalculo,
-        bs: summary.baseCalculoBs,
-        usd: summary.baseCalculoUsd,
-      },
+    // Unified single-gestion summary (works uniformly for both historical and modern years)
+    const rows: SummaryRowSpec[] = [];
+    const hasIng = summary.ingresosSujetosBs !== null && summary.ingresosSujetosBs !== undefined;
+    if (hasIng) {
+      rows.push(
+        {
+          key: 'ingresosSujetos',
+          label: t.iglesia.ingresosSujetos,
+          bs: summary.ingresosSujetosBs,
+          usd: summary.ingresosSujetosUsd,
+        },
+        {
+          key: 'descuentosBase',
+          label: t.iglesia.descuentosBase,
+          bs: summary.descuentosBaseBs ?? 0,
+          usd: summary.descuentosBaseUsd ?? 0,
+        },
+        {
+          key: 'baseCalculo',
+          label: t.iglesia.baseCalculo,
+          bs: summary.baseCalculoBs,
+          usd: summary.baseCalculoUsd,
+        }
+      );
+    }
+
+    rows.push(
       {
         key: 'deboEntregar',
         label: t.iglesia.deboEntregar,
-        bs: summary.deboEntregarBs ?? summary.diezmoCalculadoBs,
-        usd: summary.deboEntregarUsd ?? summary.diezmoCalculadoUsd,
+        bs: summary.deboEntregarBs ?? summary.diezmoCalculadoBs ?? summary.calculadoHistoricoBs,
+        usd: summary.deboEntregarUsd ?? summary.diezmoCalculadoUsd ?? summary.calculadoHistoricoUsd,
       },
       {
         key: 'entregado',
         label: t.iglesia.entregado,
-        bs: summary.entregadoBs ?? summary.aportadoBs ?? summary.pagadoEfectivoBs,
-        usd: summary.entregadoUsd ?? summary.aportadoUsd ?? summary.pagadoEfectivoUsd,
-      },
-    ];
+        hint: isHistoricalGestion ? t.iglesia.pagadoEfectivoHint : undefined,
+        bs: summary.pagadoEfectivoBs ?? summary.entregadoBs ?? summary.aportadoBs ?? 0,
+        usd: summary.pagadoEfectivoUsd ?? summary.entregadoUsd ?? summary.aportadoUsd ?? 0,
+      }
+    );
+
+    const recHistBs = summary.reconocidoHistoricoBs ?? 0;
+    const recHistUsd = summary.reconocidoHistoricoUsd ?? 0;
+    if (Math.abs(recHistBs) >= 0.005 || Math.abs(recHistUsd) >= 0.005) {
+      rows.push({
+        key: 'reconocidoHistorico',
+        label: t.iglesia.reconocidoHistorico,
+        hint: t.iglesia.reconocimientoHint,
+        bs: recHistBs,
+        usd: recHistUsd,
+      });
+    }
+
+    const difRedBs = summary.diferenciaRedondeoBs ?? 0;
+    const difRedUsd = summary.diferenciaRedondeoUsd ?? 0;
+    if (Math.abs(difRedBs) >= 0.005) {
+      rows.push({
+        key: 'diferenciaRedondeo',
+        label: t.iglesia.diferenciaRedondeo,
+        bs: difRedBs,
+        usd: difRedUsd,
+        muted: true,
+      });
+    }
+
+    const ajusteAntBs = summary.ajusteGestionesAnterioresBs ?? 0;
+    const ajusteAntUsd = summary.ajusteGestionesAnterioresUsd ?? 0;
+    if (Math.abs(ajusteAntBs) >= 0.005 || Math.abs(ajusteAntUsd) >= 0.005) {
+      rows.push({
+        key: 'ajusteGestionesAnteriores',
+        label: t.iglesia.ajusteGestionesAnteriores,
+        bs: ajusteAntBs,
+        usd: ajusteAntUsd,
+        signed: true,
+      });
+    }
 
     const transBs = summary.transferidoPasivoBs ?? moduleData?.transferredToLiabilityBs ?? 0;
     const transUsd = summary.transferidoPasivoUsd ?? moduleData?.transferredToLiabilityUsd ?? 0;
@@ -381,17 +547,34 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
       });
     }
 
+    const saldoFavorBs = summary.saldoFavorBs ?? 0;
+    const saldoFavorUsd = summary.saldoFavorUsd ?? 0;
+    if (saldoFavorBs >= 0.005 || saldoFavorUsd >= 0.005) {
+      rows.push({
+        key: 'saldoFavor',
+        label: t.iglesia.saldoFavor,
+        hint: t.iglesia.saldoFavorHint,
+        bs: saldoFavorBs,
+        usd: saldoFavorUsd,
+        highlightCredit: true,
+      });
+    }
+
+    const pendingRowLabel = summaryGestionLabel
+      ? t.iglesia.pendienteGestionAnio.replace('{anio}', summaryGestionLabel)
+      : t.iglesia.quedaPorEntregar;
+
     rows.push({
-      key: 'quedaPorEntregar',
-      label: t.iglesia.quedaPorEntregar,
-      bs: summary.quedaPorEntregarBs ?? summary.pendienteBs,
-      usd: summary.quedaPorEntregarUsd ?? summary.pendienteUsd,
+      key: 'pendienteGestionRow',
+      label: pendingRowLabel,
+      bs: summary.quedaPorEntregarBs ?? summary.pendienteBs ?? 0,
+      usd: summary.quedaPorEntregarUsd ?? summary.pendienteUsd ?? 0,
       bold: true,
     });
 
     const pagosAntBs = summary.pagosAnterioresBs ?? moduleData?.priorPaymentsBs ?? 0;
     const pagosAntUsd = summary.pagosAnterioresUsd ?? moduleData?.priorPaymentsUsd ?? 0;
-    if (pagosAntBs > 0 || pagosAntUsd > 0) {
+    if (pagosAntBs > 0.004 || pagosAntUsd > 0.004) {
       rows.push({
         key: 'pagosAnteriores',
         label: t.iglesia.pagosAnteriores,
@@ -402,7 +585,7 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
     }
 
     return rows;
-  }, [summary, isHistoricalGestion, moduleData, t]);
+  }, [summary, isAllMode, isHistoricalGestion, summaryGestionLabel, moduleData, t]);
 
   const hasValues =
     summary &&
@@ -411,9 +594,10 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
     );
 
   const showPendingBreakdown =
-    !isHistoricalGestion &&
     moduleData !== null &&
-    (moduleData.saldoHistoricoBs !== null || moduleData.pendienteGestionBs !== null);
+    (moduleData.saldoHistoricoBs !== null ||
+      moduleData.pendienteGestionBs !== null ||
+      moduleData.totalPendienteBs !== null);
 
   const resolveCurrentPendingForCurrency = useCallback(
     (currency: CurrencyCode, tcVal: number | null): number | null => {
@@ -431,17 +615,17 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
   const isDateInCurrentGestion = useCallback(
     (isoDate: string): boolean => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
-      if (targetGestionObj?.fechaInicio && isoDate < targetGestionObj.fechaInicio) return false;
-      if (targetGestionObj?.fechaFin && isoDate > targetGestionObj.fechaFin) return false;
-      if (!targetGestionObj?.fechaInicio && !targetGestionObj?.fechaFin) {
-        const yearMatch = (summaryTargetGestion || '').match(/(20\d{2}|19\d{2})/);
+      if (activeGestionObj?.fechaInicio && isoDate < activeGestionObj.fechaInicio) return false;
+      if (activeGestionObj?.fechaFin && isoDate > activeGestionObj.fechaFin) return false;
+      if (!activeGestionObj?.fechaInicio && !activeGestionObj?.fechaFin) {
+        const yearMatch = (currentOperationalGestion || '').match(/(20\d{2}|19\d{2})/);
         if (yearMatch && !isoDate.startsWith(`${yearMatch[1]}-`)) {
           return false;
         }
       }
       return true;
     },
-    [targetGestionObj, summaryTargetGestion]
+    [activeGestionObj, currentOperationalGestion]
   );
 
   const openPayModal = (targetObligation?: ChurchObligationItem) => {
@@ -665,7 +849,9 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
       setPaying(false);
 
       if (!res.ok) {
-        setPayError(res.error || t.common.errorTitle);
+        setPayError(
+          translateBackendValidationMessage(res.error || t.common.errorTitle, res.code, lang)
+        );
         return;
       }
 
@@ -735,12 +921,68 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
           <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
             {t.iglesia.title}
           </h1>
-          {moduleData && hasValues && moduleData.validation !== 'verified' && (
-            <p className="text-[11px] text-slate-500 mt-0.5">{t.reportes.validationOfficial}</p>
-          )}
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5 text-[11px] text-slate-500">
+            {moduleData?.lastVerifiedAt && (
+              <span>
+                {t.iglesia.ultimaVerificacion.replace(
+                  '{fecha}',
+                  formatVerifiedTimestamp(moduleData.lastVerifiedAt, lang) || moduleData.lastVerifiedAt
+                )}
+              </span>
+            )}
+            {(isPendingBgSync || (verificationPendingUpdate && !checkingServer && !syncingOfficial)) && (
+              <span className="text-amber-700 font-medium">
+                {t.iglesia.pendienteActualizacion}
+              </span>
+            )}
+            {!isPendingBgSync &&
+              !verificationPendingUpdate &&
+              moduleData &&
+              hasValues &&
+              moduleData.validation === 'official_fallback' && (
+                <span>{t.reportes.validationOfficial}</span>
+              )}
+            {!isPendingBgSync &&
+              !verificationPendingUpdate &&
+              moduleData &&
+              hasValues &&
+              moduleData.validation === 'pending_validation' &&
+              !checkingServer &&
+              !syncingOfficial && <span>{t.reportes.validationPending}</span>}
+          </div>
         </div>
 
-        <div className="no-print flex items-center gap-2">
+        <div className="no-print flex flex-wrap items-center gap-2">
+          {moduleData && (
+            <>
+              <ExcelExportButton
+                onExport={async () => {
+                  setExportError(null);
+                  await exportIglesiaXlsx(
+                    {
+                      moduleData,
+                      gestion: selectedGestion || '',
+                      tcVigente: defaultTc,
+                      recordsOverride: records,
+                    },
+                    lang
+                  );
+                }}
+                onError={(msg) => setExportError(msg)}
+              />
+              <ReportPrintActions
+                compactOnMobile
+                buildSource={() => ({
+                  reportId: 'iglesia',
+                  moduleData,
+                  records,
+                  gestion: selectedGestion || '',
+                  tcValor: defaultTc,
+                  tcFecha,
+                })}
+              />
+            </>
+          )}
           {(hasCurrentGestionPending || hasPriorObligations) && (
             <button
               type="button"
@@ -763,6 +1005,13 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
         </div>
       </div>
 
+      {exportError && (
+        <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+          <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+          <span>{exportError}</span>
+        </div>
+      )}
+
       {successNotice && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
@@ -773,43 +1022,152 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
       {serverError && <ErrorStateBox message={serverError} onRetry={() => void handleVerifyServer()} />}
 
       {showPendingBreakdown && moduleData && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
-            <p className="text-[11px] font-medium text-slate-500">{t.iglesia.saldoHistorico}</p>
-            <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
-              {formatAmount(moduleData.saldoHistoricoBs, lang)} Bs
-            </p>
-            {moduleData.saldoHistoricoUsd !== null && (
-              <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                {formatAmount(moduleData.saldoHistoricoUsd, lang)} USD
-              </p>
-            )}
-          </div>
-          <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
-            <p className="text-[11px] font-medium text-slate-500">
-              {t.iglesia.pendienteGestion}
-              {summaryGestionLabel ? ` (${summaryGestionLabel})` : ''}
-            </p>
-            <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
-              {formatAmount(moduleData.pendienteGestionBs, lang)} Bs
-            </p>
-            {moduleData.pendienteGestionUsd !== null && (
-              <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                {formatAmount(moduleData.pendienteGestionUsd, lang)} USD
-              </p>
-            )}
-          </div>
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 px-3.5 py-2.5">
-            <p className="text-[11px] font-semibold text-emerald-800">{t.iglesia.totalPendiente}</p>
-            <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-emerald-950">
-              {formatAmount(moduleData.totalPendienteBs, lang)} Bs
-            </p>
-            {moduleData.totalPendienteUsd !== null && (
-              <p className="text-[11px] font-mono tabular-nums text-emerald-700">
-                {formatAmount(moduleData.totalPendienteUsd, lang)} USD
-              </p>
-            )}
-          </div>
+        <div
+          className={`grid grid-cols-1 gap-2.5 ${
+            isViewingDifferentHistoricalYear
+              ? 'sm:grid-cols-2 lg:grid-cols-4'
+              : 'sm:grid-cols-3'
+          }`}
+        >
+          {isViewingDifferentHistoricalYear ? (
+            <>
+              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
+                <p className="text-[11px] font-medium text-slate-500">
+                  {t.iglesia.pendienteGestionAnio.replace('{anio}', summaryGestionLabel)}
+                </p>
+                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
+                  {formatAmount(moduleData.selectedGestionPendingBs ?? 0, lang)} Bs
+                </p>
+                {moduleData.selectedGestionPendingUsd !== null &&
+                  moduleData.selectedGestionPendingUsd !== undefined && (
+                    <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                      {formatAmount(moduleData.selectedGestionPendingUsd, lang)} USD
+                      {moduleData.valuationTcUsed ? (
+                        <span className="ml-1 text-[10px] text-slate-400">
+                          · {moduleData.valuationTcSource === 'cierre' ? t.iglesia.tcCierreAplicado : t.iglesia.tcActualAplicado}{' '}
+                          {formatRate(moduleData.valuationTcUsed, lang)}
+                        </span>
+                      ) : null}
+                    </p>
+                  )}
+              </div>
+              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
+                <p className="text-[11px] font-medium text-slate-500">
+                  {t.iglesia.pasivoHistoricoHasta.replace('{anio}', String(cutoffYear))}
+                </p>
+                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
+                  {formatAmount(moduleData.saldoHistoricoBs, lang)} Bs
+                </p>
+                {moduleData.saldoHistoricoUsd !== null && (
+                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                    {formatAmount(moduleData.saldoHistoricoUsd, lang)} USD
+                  </p>
+                )}
+              </div>
+              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
+                <p className="text-[11px] font-medium text-slate-500">
+                  {operationalGestionLabel
+                    ? t.iglesia.pendienteGestionAnio.replace('{anio}', operationalGestionLabel)
+                    : t.iglesia.pendienteGestion}
+                </p>
+                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
+                  {formatAmount(moduleData.pendienteGestionBs, lang)} Bs
+                </p>
+                {moduleData.pendienteGestionUsd !== null && (
+                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                    {formatAmount(moduleData.pendienteGestionUsd, lang)} USD
+                  </p>
+                )}
+                {moduleData.saldoFavorGestionBs !== null &&
+                  moduleData.saldoFavorGestionBs !== undefined &&
+                  moduleData.saldoFavorGestionBs >= 0.005 && (
+                    <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                      {t.iglesia.saldoFavor}:{' '}
+                      <span className="font-mono tabular-nums font-semibold">
+                        {formatAmount(moduleData.saldoFavorGestionBs, lang)} Bs
+                      </span>
+                    </p>
+                  )}
+              </div>
+              <div className="rounded-2xl border border-emerald-200/90 bg-emerald-50/50 shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
+                <p className="text-[11px] font-semibold text-emerald-800">
+                  {t.iglesia.pendienteTotalActual}
+                </p>
+                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-emerald-950">
+                  {formatAmount(moduleData.totalPendienteBs, lang)} Bs
+                </p>
+                {moduleData.totalPendienteUsd !== null && (
+                  <p className="text-[11px] font-mono tabular-nums text-emerald-700">
+                    {formatAmount(moduleData.totalPendienteUsd, lang)} USD
+                    {moduleData.currentTcUsed ? (
+                      <span className="ml-1 text-[10px] text-emerald-700/75">
+                        · {t.iglesia.tcActualAplicado} {formatRate(moduleData.currentTcUsed, lang)}
+                      </span>
+                    ) : null}
+                  </p>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
+                <p className="text-[11px] font-medium text-slate-500">
+                  {t.iglesia.pasivoHistoricoHasta.replace('{anio}', String(cutoffYear))}
+                </p>
+                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
+                  {formatAmount(moduleData.saldoHistoricoBs, lang)} Bs
+                </p>
+                {moduleData.saldoHistoricoUsd !== null && (
+                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                    {formatAmount(moduleData.saldoHistoricoUsd, lang)} USD
+                  </p>
+                )}
+              </div>
+              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
+                <p className="text-[11px] font-medium text-slate-500">
+                  {operationalGestionLabel
+                    ? t.iglesia.pendienteGestionAnio.replace('{anio}', operationalGestionLabel)
+                    : t.iglesia.pendienteGestion}
+                </p>
+                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
+                  {formatAmount(moduleData.pendienteGestionBs, lang)} Bs
+                </p>
+                {moduleData.pendienteGestionUsd !== null && (
+                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                    {formatAmount(moduleData.pendienteGestionUsd, lang)} USD
+                  </p>
+                )}
+                {moduleData.saldoFavorGestionBs !== null &&
+                  moduleData.saldoFavorGestionBs !== undefined &&
+                  moduleData.saldoFavorGestionBs >= 0.005 && (
+                    <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                      {t.iglesia.saldoFavor}:{' '}
+                      <span className="font-mono tabular-nums font-semibold">
+                        {formatAmount(moduleData.saldoFavorGestionBs, lang)} Bs
+                      </span>
+                    </p>
+                  )}
+              </div>
+              <div className="rounded-2xl border border-emerald-200/90 bg-emerald-50/50 shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
+                <p className="text-[11px] font-semibold text-emerald-800">
+                  {t.iglesia.pendienteTotalActual}
+                </p>
+                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-emerald-950">
+                  {formatAmount(moduleData.totalPendienteBs, lang)} Bs
+                </p>
+                {moduleData.totalPendienteUsd !== null && (
+                  <p className="text-[11px] font-mono tabular-nums text-emerald-700">
+                    {formatAmount(moduleData.totalPendienteUsd, lang)} USD
+                    {moduleData.currentTcUsed ? (
+                      <span className="ml-1 text-[10px] text-emerald-700/75">
+                        · {t.iglesia.tcActualAplicado} {formatRate(moduleData.currentTcUsed, lang)}
+                      </span>
+                    ) : null}
+                  </p>
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -818,46 +1176,152 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
       ) : (
         <>
           {hasValues && (
-            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-              <table className="w-full border-collapse text-xs sm:text-[13px]">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                    <th className="py-2 px-3.5 text-left">{t.resultados.cuenta}</th>
-                    <th className="py-2 px-3.5 text-right w-32 sm:w-36">Bs</th>
-                    <th className="py-2 px-3.5 text-right w-32 sm:w-36">USD</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {summaryRows.map((r) => (
-                    <tr
-                      key={r.key}
-                      className={
-                        r.bold
-                          ? 'bg-emerald-50/40 font-semibold'
-                          : r.muted
-                            ? 'text-slate-500'
-                            : ''
-                      }
-                    >
-                      <td className="py-2.5 px-3.5 text-slate-800">
-                        <span>{r.label}</span>
-                        {r.hint && (
-                          <span className="block text-[10px] font-normal text-slate-500 mt-0.5">
-                            {r.hint}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3.5 text-right font-mono tabular-nums text-slate-900">
-                        {formatAmount(r.bs, lang)}
-                      </td>
-                      <td className="py-2.5 px-3.5 text-right font-mono tabular-nums text-emerald-800">
-                        {formatAmount(r.usd, lang)}
-                      </td>
+            <section className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  {isAllMode
+                    ? t.iglesia.todasConsolidadoTitle
+                    : `${t.iglesia.detalleGestion} ${summaryGestionLabel}`}
+                </h2>
+                {moduleData?.valuationTcUsed ? (
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {moduleData.valuationTcSource === 'cierre'
+                      ? t.iglesia.tcCierreAplicado
+                      : t.iglesia.tcActualAplicado}
+                    : <strong className="text-slate-700">{formatRate(moduleData.valuationTcUsed, lang)}</strong>
+                  </span>
+                ) : null}
+              </div>
+              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
+                <StickyTableContainer maxHeightClass="max-h-[55vh]">
+                <table className="w-full border-collapse text-xs sm:text-[13px]">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                      <th className="py-2 px-3.5 text-left">{t.resultados.cuenta}</th>
+                      <th className="py-2 px-3.5 text-right w-32 sm:w-36">Bs</th>
+                      <th className="py-2 px-3.5 text-right w-32 sm:w-36">USD</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {summaryRows.map((r) => (
+                      <tr
+                        key={r.key}
+                        className={
+                          r.bold
+                            ? 'bg-emerald-50/40 font-semibold'
+                            : r.highlightCredit
+                              ? 'bg-emerald-50/30 font-medium'
+                              : r.muted
+                                ? 'text-slate-500'
+                                : ''
+                        }
+                      >
+                        <td
+                          className={`py-2.5 px-3.5 ${
+                            r.highlightCredit ? 'text-emerald-900' : 'text-slate-800'
+                          }`}
+                        >
+                          <span>{r.label}</span>
+                          {r.hint && (
+                            <span className="block text-[10px] font-normal text-slate-500 mt-0.5">
+                              {r.hint}
+                            </span>
+                          )}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3.5 text-right font-mono tabular-nums ${
+                            r.highlightCredit
+                              ? 'text-emerald-800 font-semibold'
+                              : r.signed && (r.bs ?? 0) < -0.004
+                                ? 'text-emerald-700'
+                                : r.signed && (r.bs ?? 0) > 0.004
+                                  ? 'text-amber-800'
+                                  : 'text-slate-900'
+                          }`}
+                        >
+                          {r.signed && r.bs !== null && r.bs !== undefined && r.bs > 0.004 ? '+' : ''}
+                          {formatAmount(r.bs, lang)}
+                        </td>
+                        <td className="py-2.5 px-3.5 text-right font-mono tabular-nums text-emerald-800">
+                          {r.signed && r.usd !== null && r.usd !== undefined && r.usd > 0.004 ? '+' : ''}
+                          {formatAmount(r.usd, lang)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                </StickyTableContainer>
+              </div>
+            </section>
+          )}
+
+          {isAllMode && consolidatedRows.length > 0 && (
+            <section className="space-y-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                {t.iglesia.resumenPorGestionTitle} ({consolidatedRows.length})
+              </h2>
+              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                        <th className="py-2 px-3 text-left whitespace-nowrap">{t.iglesia.gestionCol}</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.ingresosSujetos}</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.descuentosBase}</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.baseCol}</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.deboEntregar}</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.reconocidoCol}</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.entregado}</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.transferidoCol}</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.ajustesCol}</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.pendiente} Bs</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.saldoFavorCol}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {consolidatedRows.map((row) => (
+                        <tr key={row.gestionId} className="hover:bg-slate-50/70">
+                          <td className="py-1.5 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                            {row.anio ?? formatGestionLabel(row.gestionId)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatAmount(row.ingresosSujetosBs, lang)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                            {formatAmount(row.descuentosBaseBs, lang)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatAmount(row.baseCalculoBs, lang)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                            {formatAmount(row.deboEntregarBs, lang)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                            {formatAmount(row.reconocidoHistoricoBs, lang)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatAmount(row.entregadoBs, lang)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                            {formatAmount(row.transferidoPasivoBs, lang)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                            {row.ajusteGestionesAnterioresBs > 0.004 ? '+' : ''}
+                            {formatAmount(row.ajusteGestionesAnterioresBs, lang)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                            {formatAmount(row.pendienteBs, lang)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">
+                            {formatAmount(row.saldoFavorBs ?? 0, lang)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
           )}
 
           {obligations.length > 0 && (
@@ -865,8 +1329,8 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
               <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 {t.iglesia.obligacionesPendientes} ({obligations.length})
               </h2>
-              <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-                <div className="overflow-x-auto ledger-scroll">
+              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
+                <StickyTableContainer maxHeightClass="max-h-[55vh]">
                   <table className="w-full border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
@@ -891,6 +1355,12 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
                         const rowKey = getObligationKey(obl);
                         const label = formatObligationLabel(obl, t.common.noData);
                         const pendingBs = obl.pendienteBs ?? obl.montoBs ?? 0;
+                        const recognizedBs =
+                          obl.reconocidoBs ??
+                          obl.montoBs ??
+                          (obl.pendienteBs !== null && obl.pendienteBs !== undefined
+                            ? round2((obl.pagadoBs ?? 0) + obl.pendienteBs)
+                            : obl.calculadoBs ?? null);
                         const pendingUsdDisplay =
                           defaultTc && defaultTc > 0
                             ? Math.abs(pendingBs) < 0.005
@@ -904,7 +1374,7 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
                               {label}
                             </td>
                             <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                              {formatAmount(obl.reconocidoBs ?? obl.montoBs, lang)}
+                              {formatAmount(recognizedBs, lang)}
                             </td>
                             <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                               {formatAmount(obl.pagadoBs ?? 0, lang)}
@@ -933,7 +1403,7 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
                       })}
                     </tbody>
                   </table>
-                </div>
+                </StickyTableContainer>
               </div>
             </section>
           )}
@@ -943,8 +1413,8 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
               <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 {t.iglesia.historialTitle} ({records.length})
               </h2>
-              <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-                <div className="overflow-x-auto ledger-scroll">
+              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
+                <StickyTableContainer maxHeightClass="max-h-[55vh]">
                   <table className="w-full border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
@@ -981,7 +1451,7 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
                       })}
                     </tbody>
                   </table>
-                </div>
+                </StickyTableContainer>
               </div>
             </section>
           )}
@@ -990,13 +1460,13 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
 
       {payModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => {
             if (!paying) setPayModalOpen(false);
           }}
         >
           <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden"
+            className="w-full max-w-md rounded-t-[20px] sm:rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden pb-safe"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">

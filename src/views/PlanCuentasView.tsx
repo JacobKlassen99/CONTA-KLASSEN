@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { EmptyStateBox } from '../components/StateFeedback';
+import { StickyTableContainer } from '../components/ui/AppleUI';
 import { useI18n } from '../i18n/I18nContext';
 import { normalizeAccounts } from '../local/normalizers';
 import { confirmedMutations, fetchCuentaDetail } from '../local/syncEngine';
@@ -659,7 +660,7 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
             return (
               <section
                 key={group}
-                className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+                className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden"
               >
                 <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
                   <button
@@ -714,8 +715,16 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                 </div>
 
                 {!isGroupCollapsed && (
-                  <div className="overflow-x-auto ledger-scroll">
+                  <StickyTableContainer maxHeightClass="max-h-[58vh]">
                     <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                          <th className="py-2 px-3 text-left">{t.cuentas.nombre}</th>
+                          <th className="py-2 px-2.5 text-left w-16">{t.cuentas.moneda}</th>
+                          <th className="py-2 px-2.5 text-left hidden md:table-cell">{t.cuentas.estado}</th>
+                          <th className="py-2 px-2.5 text-right w-40">{t.gestiones.colAcciones}</th>
+                        </tr>
+                      </thead>
                       <tbody className="divide-y divide-slate-100">
                         {nodes.length === 0 ? (
                           <tr>
@@ -728,7 +737,7 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                         )}
                       </tbody>
                     </table>
-                  </div>
+                  </StickyTableContainer>
                 )}
               </section>
             );

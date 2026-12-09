@@ -17,7 +17,7 @@ import type {
   PendingRecurrentItem,
   PeriodSummaryData,
 } from '../types/accounting';
-import { formatAmount } from '../utils/format';
+import { formatAmount, formatDateDisplay } from '../utils/format';
 
 interface InicioViewProps {
   accounts: AccountItem[];
@@ -96,7 +96,7 @@ export const InicioView: React.FC<InicioViewProps> = ({
                 key={btn.type}
                 type="button"
                 onClick={() => setSelectedDraft(btn.type)}
-                className="flex items-center justify-center sm:justify-start gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 min-h-[44px] text-xs sm:text-[13px] font-semibold text-slate-800 hover:border-emerald-500 hover:bg-emerald-50/40 hover:text-emerald-800 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap"
+                className="flex items-center justify-center sm:justify-start gap-2 rounded-2xl border border-slate-200/85 bg-white px-3.5 py-2.5 min-h-[46px] text-xs sm:text-[13px] font-semibold text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-emerald-500/80 hover:bg-emerald-50/40 hover:text-emerald-800 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap"
               >
                 <Icon className="h-4 w-4 text-emerald-600 shrink-0" />
                 <span className="truncate">{btn.label}</span>
@@ -109,21 +109,24 @@ export const InicioView: React.FC<InicioViewProps> = ({
       {/* 2. Movimientos recurrentes pendientes (SOLO si existen pendientes) */}
       {pendingRecurrences.length > 0 && (
         <section aria-labelledby="heading-recurrentes">
-          <div className="flex items-center justify-between mb-2.5">
-            <h2 id="heading-recurrentes" className="text-sm font-semibold text-slate-900">
-              {t.inicio.recurrentesPendientes}
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <h2 id="heading-recurrentes" className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <span>{t.inicio.recurrentesPendientes}</span>
+              <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-emerald-100 text-emerald-800 font-mono text-[11px] font-bold">
+                {pendingRecurrences.length}
+              </span>
             </h2>
             <button
               type="button"
               onClick={() => onNavigate('recurrentes')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer shrink-0"
             >
-              <span>{t.nav.recurrentes}</span>
+              <span>{t.inicio.revisarPendientes}</span>
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100 overflow-hidden">
-            {pendingRecurrences.map((item, idx) => (
+          <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] divide-y divide-slate-100 overflow-hidden">
+            {pendingRecurrences.slice(0, 5).map((item, idx) => (
               <button
                 key={item.id || `${item.nombre || 'rec'}-${idx}`}
                 type="button"
@@ -134,11 +137,17 @@ export const InicioView: React.FC<InicioViewProps> = ({
                   <CalendarClock className="h-4 w-4 text-emerald-600 shrink-0" />
                   <div className="min-w-0">
                     <p className="text-xs sm:text-[13px] font-medium text-slate-900 truncate">
-                      {item.nombre || item.descripcion || t.inicio.pendienteConfirmar}
+                      {item.nombre || item.glosa1 || item.descripcion || t.inicio.pendienteConfirmar}
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      {[item.fecha, item.frecuencia, t.inicio.pendienteConfirmar]
-                        .filter(Boolean)
+                      {[
+                        formatDateDisplay(item.fechaContable || item.fechaProgramada || item.fecha),
+                        item.frecuencia,
+                        String(item.estado || '').toUpperCase() === 'CONFIRMANDO'
+                          ? t.recurrentes.estados.CONFIRMANDO
+                          : t.inicio.pendienteConfirmar,
+                      ]
+                        .filter((v) => v && v !== '—')
                         .join(' · ')}
                     </p>
                   </div>
@@ -159,8 +168,9 @@ export const InicioView: React.FC<InicioViewProps> = ({
         <h2 id="heading-resumen" className="text-sm font-semibold text-slate-900 mb-2.5">
           {t.inicio.resumenGestion}
         </h2>
-        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-          <table className="w-full border-collapse text-xs sm:text-[13px]">
+        <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
+          <div className="ck-table-scroll overflow-auto">
+            <table className="w-full border-collapse text-xs sm:text-[13px]">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold text-slate-500">
                 <th className="py-2 px-3.5 text-left font-semibold">{t.resultados.cuenta}</th>
@@ -213,6 +223,7 @@ export const InicioView: React.FC<InicioViewProps> = ({
               )}
             </tbody>
           </table>
+          </div>
           {!loading && !summary && (
             <div className="border-t border-slate-100 px-3.5 py-2 text-[11px] text-slate-400">
               {t.inicio.sinDatosResumen}

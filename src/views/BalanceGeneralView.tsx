@@ -1,25 +1,32 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ExcelExportButton } from '../components/ExcelExportButton';
+import { ReportPrintActions } from '../components/ReportPrintActions';
 import { EmptyStateBox } from '../components/StateFeedback';
+import { StickyTableContainer } from '../components/ui/AppleUI';
 import { useI18n } from '../i18n/I18nContext';
 import {
   computeBalanceGeneralLocal,
   type ReportValidationState,
   unwrapCategoryContainer,
 } from '../local/accountingEngine';
-import { useLocalDataVersion } from '../local/store';
+import { isReportPendingBackgroundSync, useLocalDataVersion } from '../local/store';
+import { verifyBalanceGeneralOnDemand } from '../local/syncEngine';
 import type { BalanceSheetData, HierarchyNode } from '../types/accounting';
-import { formatAmount, formatGestionLabel, formatRate } from '../utils/format';
+import { exportBalanceGeneralXlsx } from '../utils/excelExport';
+import { formatAmount, formatGestionLabel, formatRate, isAllGestiones } from '../utils/format';
 
 interface BalanceGeneralViewProps {
   selectedGestion: string;
   defaultTc?: number | null;
+  tcFecha?: string;
   onOpenLedgerAccount: (accountCode: string) => void;
 }
 
 export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
   selectedGestion,
   defaultTc = null,
+  tcFecha,
   onOpenLedgerAccount,
 }) => {
   const { t, lang } = useI18n();
@@ -27,6 +34,7 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
 
   const [data, setData] = useState<BalanceSheetData | null>(null);
   const [validation, setValidation] = useState<ReportValidationState>('verified');
+  const [exportError, setExportError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
@@ -39,14 +47,31 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Resolve Balance General locally with strict valuation rules and official parity check
+  const attemptedVerifyRef = useRef<Set<string>>(new Set());
+  const isPendingBgSync = isReportPendingBackgroundSync(selectedGestion);
+
+  // Resolve Balance General locally and verify only this single report on-demand if uncached
   useEffect(() => {
     let active = true;
-    computeBalanceGeneralLocal(selectedGestion || '', defaultTc)
+    const g = selectedGestion || '';
+    computeBalanceGeneralLocal(g, defaultTc)
       .then((res) => {
         if (!active) return;
         setData(res.data);
         setValidation(res.validation);
+        if (
+          g &&
+          !isAllGestiones(g) &&
+          !res.hasOfficialReference &&
+          !isPendingBgSync &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          const attemptKey = `${g}:${localVersion}`;
+          if (!attemptedVerifyRef.current.has(attemptKey)) {
+            attemptedVerifyRef.current.add(attemptKey);
+            void verifyBalanceGeneralOnDemand(g);
+          }
+        }
       })
       .catch(() => {
         if (!active) return;
@@ -56,7 +81,7 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
     return () => {
       active = false;
     };
-  }, [selectedGestion, defaultTc, localVersion]);
+  }, [selectedGestion, defaultTc, localVersion, isPendingBgSync]);
 
   const toggleNode = (key: string) => {
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -251,9 +276,15 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
         ? Math.round((data.totalActivosUsd - totalPasivosPatrimonioUsd) * 100) / 100
         : null;
 
-  const hasDiscrepancy =
-    (diferenciaCuadreBs !== null && Math.abs(diferenciaCuadreBs) >= 0.01) ||
-    (diferenciaCuadreUsd !== null && Math.abs(diferenciaCuadreUsd) >= 0.01);
+  const diferenciaContableRealBs =
+    data?.diferenciaContableRealBs !== undefined && data?.diferenciaContableRealBs !== null
+      ? data.diferenciaContableRealBs
+      : null;
+
+  // Keep internal real accounting check to highlight only genuine accounting imbalances
+  const effectiveRealDiffBs = diferenciaContableRealBs ?? diferenciaCuadreBs;
+  const hasRealDiscrepancy =
+    effectiveRealDiffBs !== null && Math.abs(effectiveRealDiffBs) >= 0.01;
 
   return (
     <div className="max-w-4xl space-y-4">
@@ -265,16 +296,57 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
           <p className="text-[11px] text-slate-500 mt-0.5">
             {t.balance.monedaOrigen} · {isMobile ? t.resultados.hintMobile : t.resultados.hintDesktop}
             {hasData && validation === 'official_fallback' ? ` · ${t.reportes.validationOfficial}` : ''}
+            {isPendingBgSync ? ` · ${t.reportes.pendienteActualizacion}` : ''}
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700">
-          <span className="text-slate-500 font-medium">{t.balance.tcUtilizado}:</span>
-          <span className="font-mono font-semibold tabular-nums text-slate-900">
-            {formatRate(valuationTc, lang)}
-          </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 min-h-[36px] text-xs text-slate-700">
+            <span className="text-slate-500 font-medium">{t.balance.tcUtilizado}:</span>
+            <span className="font-mono font-semibold tabular-nums text-slate-900">
+              {formatRate(valuationTc, lang)}
+            </span>
+          </div>
+
+          <ExcelExportButton
+            disabled={!hasData || !data}
+            onError={setExportError}
+            onExport={async () => {
+              if (!data) return;
+              await exportBalanceGeneralXlsx(
+                {
+                  data,
+                  gestion: selectedGestion || '',
+                  tcVigente: valuationTc,
+                },
+                lang
+              );
+            }}
+          />
+
+          <ReportPrintActions
+            compactOnMobile
+            disabled={!hasData || !data}
+            buildSource={() =>
+              data
+                ? {
+                    reportId: 'balance',
+                    data,
+                    gestion: selectedGestion || '',
+                    tcValor: valuationTc,
+                    tcFecha,
+                  }
+                : null
+            }
+          />
         </div>
       </div>
+
+      {exportError && (
+        <div className="no-print rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-700">
+          {exportError}
+        </div>
+      )}
 
       {!hasData ? (
         <div className="space-y-3">
@@ -324,8 +396,9 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-          <div className="overflow-x-auto">
+        <div className="space-y-3">
+          <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
+          <StickyTableContainer maxHeightClass="max-h-[calc(100dvh-235px)]">
             <table className="w-full border-collapse text-xs sm:text-[13px]">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
@@ -444,24 +517,66 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
                     {formatAmount(totalPasivosPatrimonioUsd, lang)}
                   </td>
                 </tr>
+              </tbody>
+            </table>
+          </StickyTableContainer>
+        </div>
 
-                {/* DIFERENCIA DE CUADRE */}
-                <tr
-                  className={`border-t border-slate-200 text-xs font-semibold ${
-                    hasDiscrepancy ? 'bg-amber-50 text-amber-900' : 'bg-slate-50/80 text-slate-700'
-                  }`}
-                >
+        {/* DIFERENCIA DE CUADRE — separada visualmente del patrimonio y de los totales contables */}
+        <div
+          className={`rounded-xl border overflow-hidden ${
+            hasRealDiscrepancy
+              ? 'border-amber-300 bg-amber-50 text-amber-900'
+              : 'border-slate-200 bg-slate-50/80 text-slate-600'
+          }`}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-xs sm:text-[13px]">
+              <tbody className="divide-y divide-slate-200/70">
+                <tr className="font-semibold">
                   <td className="py-2 px-3">{t.balance.diferenciaCuadre}</td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums">
+                  <td className="py-2 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
                     {formatAmount(diferenciaCuadreBs, lang)}
                   </td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums">
+                  <td className="py-2 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
                     {formatAmount(diferenciaCuadreUsd, lang)}
                   </td>
                 </tr>
+                {data?.regularizacionHistoricaBs !== undefined &&
+                  data?.regularizacionHistoricaBs !== null &&
+                  Math.abs(data.regularizacionHistoricaBs) >= 0.005 && (
+                    <tr className="text-[11.5px] text-slate-500">
+                      <td className="py-1.5 px-3">{t.balance.regularizacionHistorica}</td>
+                      <td className="py-1.5 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
+                        {formatAmount(data.regularizacionHistoricaBs, lang)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
+                        {formatAmount(data.regularizacionHistoricaUsd ?? 0, lang)}
+                      </td>
+                    </tr>
+                  )}
+                {data?.redondeoPresentacionBs !== undefined &&
+                  data?.redondeoPresentacionBs !== null &&
+                  Math.abs(data.redondeoPresentacionBs) >= 0.005 && (
+                    <tr className="text-[11.5px] text-slate-500">
+                      <td className="py-1.5 px-3">
+                        <span>{t.balance.redondeoPresentacion}</span>
+                        <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                          {t.balance.redondeoPresentacionHint}
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
+                        {formatAmount(data.redondeoPresentacionBs, lang)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
+                        {formatAmount(data.redondeoPresentacionUsd ?? 0, lang)}
+                      </td>
+                    </tr>
+                  )}
               </tbody>
             </table>
           </div>
+        </div>
         </div>
       )}
     </div>

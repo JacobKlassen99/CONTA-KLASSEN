@@ -89,24 +89,26 @@ export function toNullableNumber(value: unknown): number | null {
 export const ALL_GESTIONES_ID = '__ALL__';
 
 export function isAllGestiones(gestion: string | null | undefined): boolean {
-  return gestion === ALL_GESTIONES_ID;
+  if (!gestion) return false;
+  const norm = gestion.trim().toUpperCase();
+  return norm === ALL_GESTIONES_ID || norm === 'ALL';
 }
 
 export function formatGestionLabel(gestion: GestionItem | string | null | undefined): string {
   if (!gestion) return '';
   if (typeof gestion === 'string') {
-    if (gestion === ALL_GESTIONES_ID) return '';
-    const m = gestion.trim().match(/^(?:GES|GESTION)[_-]?(\d{4})$/i);
+    if (isAllGestiones(gestion)) return '';
+    const m = gestion.trim().match(/^(?:GES|GESTION|G)[_-]?(\d{4})$/i);
     return m ? m[1] : gestion.trim();
   }
   const rawName = (gestion.nombre || '').trim();
-  if (rawName && !/^(?:GES|GESTION)[_-]?\d{4}$/i.test(rawName)) {
+  if (rawName && !/^(?:GES|GESTION|G)[_-]?\d{4}$/i.test(rawName)) {
     return rawName;
   }
   const rawId = (gestion.id || rawName).trim();
-  const match = rawId.match(/^(?:GES|GESTION)[_-]?(\d{4})$/i);
+  const match = rawId.match(/^(?:GES|GESTION|G)[_-]?(\d{4})$/i);
   if (match) return match[1];
-  const anyYear = rawId.match(/\b(20\d{2}|19\d{2})\b/);
+  const anyYear = rawId.match(/(20\d{2}|19\d{2})/);
   if (anyYear) return anyYear[1];
   return rawName || rawId;
 }
@@ -293,84 +295,96 @@ function escapeXml(raw: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function neutralizeExcelText(raw: string): string {
-  const trimmed = raw.trimStart();
-  if (/^[=+\-@]/.test(trimmed)) {
-    return `'${raw}`;
-  }
-  return raw;
+export type MovementOriginFilter = 'movimientos' | 'ajustes_tc' | 'todos';
+
+export function isFxAdjustmentOrigen(origen?: string | null): boolean {
+  return (origen || '').trim().toUpperCase() === 'DIFERENCIA_CAMBIO';
 }
 
-export interface ExcelColumnSpec {
-  header: string;
-  numeric?: boolean;
+export function matchesMovementOriginFilter(
+  origen: string | null | undefined,
+  filter: MovementOriginFilter
+): boolean {
+  if (filter === 'todos') return true;
+  const isFx = isFxAdjustmentOrigen(origen);
+  return filter === 'ajustes_tc' ? isFx : !isFx;
 }
 
-export function exportTableToExcel(
-  filename: string,
-  sheetName: string,
-  columns: ExcelColumnSpec[],
-  rows: Array<Array<string | number | null | undefined>>,
-  totalsRow?: Array<string | number | null | undefined>
-): void {
-  const safeSheet = escapeXml(sheetName.slice(0, 31) || 'Datos');
+export function isFxGainLossAccount(
+  account: AccountItem | undefined | null,
+  config?: Record<string, unknown> | null
+): boolean {
+  if (!account) return false;
 
-  const headerCells = columns
-    .map((c) => `<Cell ss:StyleID="header"><Data ss:Type="String">${escapeXml(c.header)}</Data></Cell>`)
-    .join('');
-
-  const buildRowXml = (cells: Array<string | number | null | undefined>, styleId?: string) => {
-    const cellsXml = cells
-      .map((val, idx) => {
-        const isNum = columns[idx]?.numeric && val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val));
-        const styleAttr = styleId ? ` ss:StyleID="${styleId}"` : isNum ? ' ss:StyleID="num"' : '';
-        if (isNum) {
-          return `<Cell${styleAttr}><Data ss:Type="Number">${Number(val)}</Data></Cell>`;
+  if (config && typeof config === 'object') {
+    const cfgKeys = [
+      'cuentaGananciaCambio',
+      'cuentaPerdidaCambio',
+      'cuentaGananciaCambioId',
+      'cuentaPerdidaCambioId',
+      'cuentaGananciaTc',
+      'cuentaPerdidaTc',
+      'cuentaGananciaTcId',
+      'cuentaPerdidaTcId',
+      'ID_Cuenta_Ganancia_Cambio',
+      'ID_Cuenta_Perdida_Cambio',
+      'ID_Cuenta_Ganancia_TC',
+      'ID_Cuenta_Perdida_TC',
+      'cuentaDifCambioGanancia',
+      'cuentaDifCambioPerdida',
+    ];
+    for (const k of cfgKeys) {
+      const val = config[k];
+      if (typeof val === 'string' && val.trim()) {
+        const ref = val.trim().toLowerCase();
+        if (
+          (account.id && account.id.toLowerCase() === ref) ||
+          (account.codigo && account.codigo.toLowerCase() === ref)
+        ) {
+          return true;
         }
-        const text = val === null || val === undefined ? '' : neutralizeExcelText(String(val));
-        return `<Cell${styleAttr}><Data ss:Type="String">${escapeXml(text)}</Data></Cell>`;
-      })
-      .join('');
-    return `<Row>${cellsXml}</Row>`;
-  };
+      }
+    }
+  }
 
-  const bodyRowsXml = rows.map((r) => buildRowXml(r)).join('');
-  const totalXml = totalsRow ? buildRowXml(totalsRow, 'total') : '';
+  const normText = `${account.nombre || ''} ${account.nombreEs || ''} ${account.nombreDe || ''}`
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
 
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
- <Styles>
-  <Style ss:ID="header">
-   <Font ss:Bold="1" ss:Color="#065F46"/>
-   <Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="num">
-   <NumberFormat ss:Format="#,##0.00"/>
-  </Style>
-  <Style ss:ID="total">
-   <Font ss:Bold="1"/>
-   <Interior ss:Color="#F8FAFC" ss:Pattern="Solid"/>
-   <NumberFormat ss:Format="#,##0.00"/>
-  </Style>
- </Styles>
- <Worksheet ss:Name="${safeSheet}">
-  <Table>
-   <Row>${headerCells}</Row>
-   ${bodyRowsXml}
-   ${totalXml}
-  </Table>
- </Worksheet>
-</Workbook>`;
+  const tipoNorm = `${account.tipo || ''} ${account.grupo || ''}`
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const code = (account.codigo || '').trim();
+  const isResultAccount =
+    tipoNorm.includes('ingreso') ||
+    tipoNorm.includes('gasto') ||
+    tipoNorm.includes('egreso') ||
+    code.startsWith('4') ||
+    code.startsWith('5') ||
+    code.startsWith('6') ||
+    !tipoNorm;
 
-  const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename.endsWith('.xls') ? filename : `${filename}.xls`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  if (!isResultAccount) return false;
+
+  return (
+    normText.includes('diferencia de cambio') ||
+    normText.includes('diferencias de cambio') ||
+    normText.includes('diferencia cambiaria') ||
+    normText.includes('diferencias cambiarias') ||
+    normText.includes('kursdifferenz') ||
+    normText.includes('kursgewinn') ||
+    normText.includes('kursverlust') ||
+    normText.includes('wahrungsgewinn') ||
+    normText.includes('wahrungsverlust') ||
+    normText.includes('ajuste cambiario')
+  );
 }
+
+void escapeXml;
+
+
+

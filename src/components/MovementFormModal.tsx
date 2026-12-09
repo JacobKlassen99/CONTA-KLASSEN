@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookmarkPlus,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Plus,
   RefreshCw,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -34,11 +36,13 @@ import {
 import { AccountCombobox } from './AccountCombobox';
 
 export interface DraftAsientoInput {
+  tipo?: AsientoTipo | string;
   fecha?: string;
   tc?: number | null;
   glosa1?: string;
   glosa2?: string;
   draftHint?: string;
+  useCurrentDateAndTc?: boolean;
   lineas: AsientoDetailRecord['lineas'];
 }
 
@@ -111,7 +115,15 @@ function resolveInitialFormMode(
   editAsiento?: AsientoDetailRecord | null,
   draftAsiento?: DraftAsientoInput | null
 ): MovementDraftType {
-  if (draftAsiento) return 'asiento';
+  if (draftAsiento) {
+    const tipo = String(draftAsiento.tipo || '').toUpperCase();
+    if (draftAsiento.lineas.length === 2) {
+      if (tipo === 'INGRESO') return 'ingreso';
+      if (tipo === 'GASTO') return 'gasto';
+      if (tipo === 'TRASPASO') return 'traspaso';
+    }
+    return 'asiento';
+  }
   if (!editAsiento) return mode;
   const tipo = String(editAsiento.tipo || '').toUpperCase();
   if (editAsiento.lineas.length !== 2) return 'asiento';
@@ -171,9 +183,19 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
   }, [imputableAccounts]);
 
   // Shared header fields
-  const [fecha, setFecha] = useState<string>(() => editAsiento?.fecha || draftAsiento?.fecha || todayIsoDate());
+  const [fecha, setFecha] = useState<string>(() => {
+    if (editAsiento?.fecha) return editAsiento.fecha;
+    if (draftAsiento?.useCurrentDateAndTc) return todayIsoDate();
+    return draftAsiento?.fecha || todayIsoDate();
+  });
   const [tcText, setTcText] = useState<string>(() => {
-    const initTc = editAsiento?.tc ?? draftAsiento?.tc ?? defaultTc;
+    if (editAsiento?.tc !== undefined && editAsiento?.tc !== null) {
+      return formatRateInput(editAsiento.tc);
+    }
+    if (draftAsiento?.useCurrentDateAndTc) {
+      return formatRateInput(defaultTc);
+    }
+    const initTc = draftAsiento?.tc ?? defaultTc;
     return formatRateInput(initTc);
   });
 
@@ -203,18 +225,25 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
   useEffect(() => {
     const source = editAsiento || draftAsiento;
     if (!source) return;
-    setFecha(source.fecha || todayIsoDate());
-    if (source.tc && source.tc > 0) {
-      setTcText(formatRateInput(source.tc));
+    if (draftAsiento?.useCurrentDateAndTc && !editAsiento) {
+      setFecha(todayIsoDate());
+      if (defaultTc && defaultTc > 0) {
+        setTcText(formatRateInput(defaultTc));
+      }
+    } else {
+      setFecha(source.fecha || todayIsoDate());
+      if (source.tc && source.tc > 0) {
+        setTcText(formatRateInput(source.tc));
+      }
     }
     const hasG2 =
       source.lineas.some((l) => Boolean(l.Glosa_2 && l.Glosa_2.trim())) ||
       Boolean(source.glosa2 && source.glosa2.trim());
     setShowGlosa2(hasG2);
 
-    if (editAsiento && effectiveMode !== 'asiento' && editAsiento.lineas.length === 2) {
-      const debeLine = editAsiento.lineas.find((l) => l.debeBs > 0 || l.Debe_Original > 0);
-      const haberLine = editAsiento.lineas.find((l) => l.haberBs > 0 || l.Haber_Original > 0);
+    if (effectiveMode !== 'asiento' && source.lineas.length === 2) {
+      const debeLine = source.lineas.find((l) => l.debeBs > 0 || l.Debe_Original > 0);
+      const haberLine = source.lineas.find((l) => l.haberBs > 0 || l.Haber_Original > 0);
       if (debeLine && haberLine) {
         if (effectiveMode === 'ingreso') {
           setCounterAccountId(debeLine.ID_Cuenta);
@@ -232,16 +261,30 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
           setMoneda(haberLine.Moneda_Original === 'USD' ? 'USD' : 'Bs');
           setImporteText(numToInputText(haberLine.Haber_Original || (haberLine.Moneda_Original === 'USD' ? haberLine.haberUsd : haberLine.haberBs)));
         }
-        setGlosa1(debeLine.Glosa_1 || haberLine.Glosa_1 || editAsiento.glosa1 || '');
-        setGlosa2(debeLine.Glosa_2 || haberLine.Glosa_2 || editAsiento.glosa2 || '');
+        setGlosa1(debeLine.Glosa_1 || haberLine.Glosa_1 || source.glosa1 || '');
+        setGlosa2(debeLine.Glosa_2 || haberLine.Glosa_2 || source.glosa2 || '');
       }
     } else if (source.lineas.length > 0) {
+      const effectiveRate =
+        draftAsiento?.useCurrentDateAndTc && !editAsiento
+          ? defaultTc && defaultTc > 0
+            ? defaultTc
+            : source.tc ?? null
+          : source.tc ?? defaultTc ?? null;
       const hydrated: ManualRowState[] = source.lineas.map((l) => {
         const isDebe = l.Debe_Original > 0 || l.debeBs > 0 || l.debeUsd > 0;
         const mon: CurrencyCode = l.Moneda_Original === 'USD' ? 'USD' : 'Bs';
         const origVal = isDebe
           ? (l.Debe_Original || (mon === 'USD' ? l.debeUsd : l.debeBs))
           : (l.Haber_Original || (mon === 'USD' ? l.haberUsd : l.haberBs));
+        const derivedDebeBs =
+          mon === 'Bs' ? origVal : effectiveRate ? round2(origVal * effectiveRate) : l.debeBs;
+        const derivedDebeUsd =
+          mon === 'USD' ? origVal : effectiveRate ? round2(origVal / effectiveRate) : l.debeUsd;
+        const derivedHaberBs =
+          mon === 'Bs' ? origVal : effectiveRate ? round2(origVal * effectiveRate) : l.haberBs;
+        const derivedHaberUsd =
+          mon === 'USD' ? origVal : effectiveRate ? round2(origVal / effectiveRate) : l.haberUsd;
         return {
           uid: createRequestId('row'),
           accountId: l.ID_Cuenta,
@@ -250,10 +293,10 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
           monedaOriginal: mon,
           lado: origVal > 0 ? (isDebe ? 'debe' : 'haber') : null,
           importeOriginal: origVal > 0 ? origVal : null,
-          debeBsText: numToInputText(l.debeBs),
-          haberBsText: numToInputText(l.haberBs),
-          debeUsdText: numToInputText(l.debeUsd),
-          haberUsdText: numToInputText(l.haberUsd),
+          debeBsText: isDebe && origVal > 0 ? numToInputText(derivedDebeBs) : numToInputText(l.debeBs),
+          haberBsText: !isDebe && origVal > 0 ? numToInputText(derivedHaberBs) : numToInputText(l.haberBs),
+          debeUsdText: isDebe && origVal > 0 ? numToInputText(derivedDebeUsd) : numToInputText(l.debeUsd),
+          haberUsdText: !isDebe && origVal > 0 ? numToInputText(derivedHaberUsd) : numToInputText(l.haberUsd),
         };
       });
       while (hydrated.length < 2) {
@@ -267,7 +310,7 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
       }
       setManualRows(hydrated);
     }
-  }, [editAsiento, draftAsiento, effectiveMode]);
+  }, [editAsiento, draftAsiento, effectiveMode, defaultTc]);
 
   // Keep default TC updated if loaded asynchronously on new form
   useEffect(() => {
@@ -600,6 +643,13 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
   const [previewSignature, setPreviewSignature] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Save-as-template inline state
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [tplNombre, setTplNombre] = useState('');
+  const [tplFavorita, setTplFavorita] = useState(false);
+  const [tplSaving, setTplSaving] = useState(false);
+  const [tplSuccessMsg, setTplSuccessMsg] = useState<string | null>(null);
 
   const backendTipo: AsientoTipo =
     effectiveMode === 'ingreso'
@@ -1628,29 +1678,158 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                 <span>{error}</span>
               </div>
             )}
+
+            {/* Template saved toast */}
+            {tplSuccessMsg && (
+              <div
+                role="status"
+                className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800 flex items-center gap-2"
+              >
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>{tplSuccessMsg}</span>
+              </div>
+            )}
+
+            {/* Inline Save as Template drawer */}
+            {saveTplOpen && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-emerald-950">
+                    {t.forms.guardarComoPlantilla}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSaveTplOpen(false)}
+                    className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                    aria-label={t.forms.cancelar}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <input
+                    type="text"
+                    value={tplNombre}
+                    onChange={(e) => setTplNombre(e.target.value)}
+                    placeholder={t.forms.nombrePlantillaPlaceholder}
+                    className="sm:col-span-7 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 min-h-[34px] text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                  <label className="sm:col-span-5 inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={tplFavorita}
+                      onChange={(e) => setTplFavorita(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <Star className={`h-3.5 w-3.5 ${tplFavorita ? 'text-amber-500 fill-amber-400' : 'text-slate-400'}`} />
+                    <span>{t.forms.plantillaFavorita}</span>
+                  </label>
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={tplSaving}
+                    onClick={() => setSaveTplOpen(false)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    {t.forms.cancelar}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={tplSaving}
+                    onClick={async () => {
+                      setError(null);
+                      const trimmed = tplNombre.trim();
+                      if (!trimmed) {
+                        setError(t.forms.errNombrePlantilla);
+                        return;
+                      }
+                      const err = validateClientSide();
+                      if (err) {
+                        setError(err);
+                        return;
+                      }
+                      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                        setError(t.forms.errOffline);
+                        return;
+                      }
+                      setTplSaving(true);
+                      const res = await confirmedMutations.plantillasSave({
+                        nombre: trimmed,
+                        favorito: tplFavorita,
+                        datos: {
+                          tipo: backendTipo,
+                          fecha: fecha || todayIsoDate(),
+                          tc: tcNum ?? defaultTc ?? 6.96,
+                          lineas: builtLines,
+                        },
+                      });
+                      setTplSaving(false);
+                      if (!res.ok) {
+                        setError(res.error || t.common.errorTitle);
+                        return;
+                      }
+                      setSaveTplOpen(false);
+                      setTplSuccessMsg(t.forms.plantillaGuardadaOk);
+                    }}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {tplSaving ? t.forms.guardandoPlantilla : t.forms.guardarPlantilla}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Sticky Footer */}
           <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={previewLoading || saving || builtLines.length < 2}
-              onClick={async () => {
-                setError(null);
-                const err = validateClientSide();
-                if (err) {
-                  setError(err);
-                  return;
-                }
-                const r = await runServerPreview();
-                if (!r.ok) setError(r.error || t.common.errorTitle);
-                else setShowAccountingPreview(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer whitespace-nowrap"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${previewLoading ? 'animate-spin' : ''}`} />
-              <span>{previewLoading ? t.forms.verificando : t.forms.verificarPreview}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={previewLoading || saving || builtLines.length < 2}
+                onClick={async () => {
+                  setError(null);
+                  const err = validateClientSide();
+                  if (err) {
+                    setError(err);
+                    return;
+                  }
+                  const r = await runServerPreview();
+                  if (!r.ok) setError(r.error || t.common.errorTitle);
+                  else setShowAccountingPreview(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${previewLoading ? 'animate-spin' : ''}`} />
+                <span>{previewLoading ? t.forms.verificando : t.forms.verificarPreview}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={saving || tplSaving || builtLines.length < 2}
+                onClick={() => {
+                  setError(null);
+                  setTplSuccessMsg(null);
+                  const err = validateClientSide();
+                  if (err) {
+                    setError(err);
+                    return;
+                  }
+                  if (!tplNombre.trim()) {
+                    const defaultName =
+                      glosa1.trim() ||
+                      manualRows.find((r) => r.glosa1.trim())?.glosa1.trim() ||
+                      '';
+                    setTplNombre(defaultName);
+                  }
+                  setSaveTplOpen((prev) => !prev);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:border-emerald-500 hover:text-emerald-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5 text-emerald-600" />
+                <span>{t.forms.guardarComoPlantilla}</span>
+              </button>
+            </div>
 
             <div className="flex items-center gap-2 ml-auto">
               <button
