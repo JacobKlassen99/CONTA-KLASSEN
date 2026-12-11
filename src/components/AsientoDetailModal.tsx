@@ -7,8 +7,9 @@ import {
   Lock,
   RefreshCw,
   Trash2,
-  X,
 } from 'lucide-react';
+import { AdaptiveModal } from './ui/AppleUI';
+import { ErrorBoundary } from './ErrorBoundary';
 import { useI18n } from '../i18n/I18nContext';
 import { readAsientoDetailLocal, readHistoricalMovementLocal } from '../local/accountingEngine';
 import {
@@ -95,6 +96,8 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
   const duplicateRequestIdRef = useRef<string>(createRequestId('dup'));
   const histEditRequestIdRef = useRef<string>(createRequestId('hist_upd'));
   const histDeleteRequestIdRef = useRef<string>(createRequestId('hist_del'));
+  const editingRef = useRef<boolean>(false);
+  editingRef.current = editing;
 
   const accountsByKey = useMemo(() => {
     const map = new Map<string, AccountItem>();
@@ -185,7 +188,7 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
               setLoadingServer(false);
               if (res.ok && res.data) {
                 const normalized = normalizeAsientoDetail(res.data, accountsByKey);
-                if (normalized) {
+                if (normalized && !editingRef.current) {
                   setDetail((prev) => ({
                     ...normalized,
                     // Preserve local lock flags if server didn't explicitly provide false
@@ -242,31 +245,43 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
 
   const canDuplicate = Boolean(detail && detail.duplicable !== false);
 
-  const hasGlosa2 = useMemo(
-    () => Boolean(detail?.lineas.some((l) => (l.Glosa_2 || '').trim().length > 0)),
+  const detailLines = useMemo(
+    () => (detail && Array.isArray(detail.lineas) ? detail.lineas : []),
     [detail]
   );
 
-  const hasDistinctLineDates = useMemo(
-    () => Boolean(detail?.lineas.some((l) => l.fecha && detail.fecha && l.fecha !== detail.fecha)),
-    [detail]
+  const hasGlosa2 = useMemo(
+    () => detailLines.some((l) => (l.Glosa_2 || '').trim().length > 0),
+    [detailLines]
   );
+
+  const hasDistinctLineDates = useMemo(
+    () => Boolean(detail?.fecha && detailLines.some((l) => l.fecha && l.fecha !== detail.fecha)),
+    [detail?.fecha, detailLines]
+  );
+
+  const detailTipoBadge = useMemo(() => {
+    const tp = (detail?.tipo || '').toUpperCase();
+    if (tp.includes('INGRESO')) return 'bg-[#E5F5ED] text-[#006B52] border-[#009B70]/25';
+    if (tp.includes('GASTO') || tp.includes('EGRESO')) return 'bg-[#DC4545]/10 text-[#B83232] border-[#DC4545]/25';
+    if (tp.includes('TRASPASO')) return 'bg-[#2476D2]/10 text-[#1B5EA8] border-[#2476D2]/25';
+    if (tp.includes('MANUAL')) return 'bg-[#EEEDF7] text-[#4E4C8A] border-[#6462A6]/25';
+    return 'bg-slate-100 text-slate-700 border-slate-200';
+  }, [detail?.tipo]);
 
   const totals = useMemo(() => {
     let debeBs = 0;
     let haberBs = 0;
     let debeUsd = 0;
     let haberUsd = 0;
-    if (detail) {
-      for (const line of detail.lineas) {
-        debeBs += line.debeBs || 0;
-        haberBs += line.haberBs || 0;
-        debeUsd += line.debeUsd || 0;
-        haberUsd += line.haberUsd || 0;
-      }
+    for (const line of detailLines) {
+      debeBs += line.debeBs || 0;
+      haberBs += line.haberBs || 0;
+      debeUsd += line.debeUsd || 0;
+      haberUsd += line.haberUsd || 0;
     }
     return { debeBs, haberBs, debeUsd, haberUsd };
-  }, [detail]);
+  }, [detailLines]);
 
   const handleDuplicate = async () => {
     if (!detail) return;
@@ -519,18 +534,27 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
   // Switch seamlessly into the edit modal preserving all entry fields & auto-showing Glosa 2 when present
   if (editing && detail && !isHistoricalView) {
     return (
-      <MovementFormModal
-        mode="asiento"
-        accounts={accounts}
-        defaultTc={detail.tc ?? defaultTc}
-        editAsiento={detail}
-        onClose={() => setEditing(false)}
-        onSaved={() => {
-          setEditing(false);
-          onChanged?.();
-          onClose();
-        }}
-      />
+      <ErrorBoundary
+        variant="modal"
+        title={t.common.renderErrorTitle}
+        description={t.common.renderErrorDesc}
+        retryLabel={t.common.retry}
+        backLabel={t.common.back}
+        onBack={() => setEditing(false)}
+      >
+        <MovementFormModal
+          mode="asiento"
+          accounts={accounts}
+          defaultTc={detail.tc ?? defaultTc}
+          editAsiento={detail}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            onChanged?.();
+            onClose();
+          }}
+        />
+      </ErrorBoundary>
     );
   }
 
@@ -544,369 +568,457 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
       : (historicalDetail.tc ?? defaultTc);
 
     return (
-      <MovementFormModal
-        mode="asiento"
-        accounts={accounts}
-        defaultTc={draftTc}
-        draftAsiento={{
-          fecha: draftFecha,
-          tc: draftTc,
-          glosa1: historicalDetail.glosa1,
-          glosa2: historicalDetail.glosa2,
-          draftHint: t.asientoDetail.duplicarHistoricoHint,
-          lineas: [
-            {
-              ID_Cuenta: historicalDetail.cuentaId,
-              Moneda_Original: historicalDetail.monedaOriginal,
-              Debe_Original: historicalDetail.debeOriginal,
-              Haber_Original: historicalDetail.haberOriginal,
-              debeBs: historicalDetail.debeBs,
-              haberBs: historicalDetail.haberBs,
-              debeUsd: historicalDetail.debeUsd,
-              haberUsd: historicalDetail.haberUsd,
-              Glosa_1: historicalDetail.glosa1,
-              Glosa_2: historicalDetail.glosa2,
-            },
-          ],
-        }}
-        onClose={() => setDuplicatingHistorical(false)}
-        onSaved={() => {
-          setDuplicatingHistorical(false);
-          onChanged?.();
-          onClose();
-        }}
-      />
+      <ErrorBoundary
+        variant="modal"
+        title={t.common.renderErrorTitle}
+        description={t.common.renderErrorDesc}
+        retryLabel={t.common.retry}
+        backLabel={t.common.back}
+        onBack={() => setDuplicatingHistorical(false)}
+      >
+        <MovementFormModal
+          mode="asiento"
+          accounts={accounts}
+          defaultTc={draftTc}
+          draftAsiento={{
+            fecha: draftFecha,
+            tc: draftTc,
+            glosa1: historicalDetail.glosa1,
+            glosa2: historicalDetail.glosa2,
+            draftHint: t.asientoDetail.duplicarHistoricoHint,
+            lineas: [
+              {
+                ID_Cuenta: historicalDetail.cuentaId,
+                Moneda_Original: historicalDetail.monedaOriginal,
+                Debe_Original: historicalDetail.debeOriginal,
+                Haber_Original: historicalDetail.haberOriginal,
+                debeBs: historicalDetail.debeBs,
+                haberBs: historicalDetail.haberBs,
+                debeUsd: historicalDetail.debeUsd,
+                haberUsd: historicalDetail.haberUsd,
+                Glosa_1: historicalDetail.glosa1,
+                Glosa_2: historicalDetail.glosa2,
+              },
+            ],
+          }}
+          onClose={() => setDuplicatingHistorical(false)}
+          onSaved={() => {
+            setDuplicatingHistorical(false);
+            onChanged?.();
+            onClose();
+          }}
+        />
+      </ErrorBoundary>
     );
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="asiento-detail-title"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !modalBusy && !histEditing) {
-          onClose();
-        }
-      }}
-    >
-      <div
-        className={`w-full ${
-          isHistoricalView ? 'max-w-xl' : 'max-w-4xl'
-        } max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden`}
-      >
-        {/* Header */}
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3 bg-white shrink-0">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 id="asiento-detail-title" className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                {isHistoricalView
-                  ? histEditing
-                    ? t.asientoDetail.editarHistorico
-                    : t.asientoDetail.titleHistorico
-                  : t.asientoDetail.title}
-              </h2>
-              {!isHistoricalView && detail?.tipo && (
-                <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide">
-                  {detail.tipo}
-                </span>
-              )}
-            </div>
-            {!isHistoricalView && (
-              <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
-                {detail?.id || asientoId}
-                {loadingServer ? ` · ${t.asientoDetail.cargandoServidor}` : ''}
-              </p>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={modalBusy}
-            aria-label={t.pwa.close}
-            className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-40"
+    <AdaptiveModal
+      open
+      onClose={onClose}
+      disableClose={modalBusy || histEditing}
+      maxWidthClass={isHistoricalView ? 'sm:max-w-xl' : 'sm:max-w-4xl'}
+      title={
+        isHistoricalView
+          ? histEditing
+            ? t.asientoDetail.editarHistorico
+            : t.asientoDetail.titleHistorico
+          : t.asientoDetail.title
+      }
+      subtitle={
+        !isHistoricalView && loadingServer ? t.asientoDetail.cargandoServidor : undefined
+      }
+      headerRight={
+        !isHistoricalView && detail?.tipo ? (
+          <span
+            className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide ${detailTipoBadge}`}
           >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
-          {loadingLocal && !detail && !historicalDetail ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
-              <RefreshCw className="h-4 w-4 animate-spin text-emerald-600" />
-              <span>{t.common.loading}</span>
+            {detail.tipo}
+          </span>
+        ) : undefined
+      }
+      footer={
+        isHistoricalView ? (
+          histEditing ? (
+            <div className="w-full flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setHistEditing(false);
+                  setHistEditPreview(null);
+                  setError(null);
+                }}
+                disabled={histSaving || histPreviewLoading}
+                className="rounded-xl border border-slate-200 bg-white px-3.5 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-40"
+              >
+                {t.forms.cancelar}
+              </button>
+              <button
+                type="submit"
+                form="hist-edit-form"
+                disabled={histSaving || histPreviewLoading || Boolean(histEditPreview)}
+                className="rounded-xl bg-[#009B70] px-4 min-h-[40px] sm:min-h-[38px] text-xs font-semibold text-white hover:bg-[#006B52] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {histSaving
+                  ? t.forms.guardando
+                  : histPreviewLoading
+                    ? t.forms.verificando
+                    : t.forms.actualizar}
+              </button>
             </div>
-          ) : isHistoricalView ? (
-            !historicalDetail ? (
-              <div className="py-10 text-center text-xs text-slate-500">
-                {t.asientoDetail.sinLineas}
+          ) : historicalDetail ? (
+            <div className="w-full flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleStartHistEdit}
+                disabled={!canEditHist || modalBusy}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#009B70] px-3.5 min-h-[40px] sm:min-h-[38px] text-xs font-semibold text-white hover:bg-[#006B52] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                <span>{t.asientoDetail.editar}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setDuplicatingHistorical(true);
+                }}
+                disabled={!canDuplicateHist || modalBusy}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>{t.asientoDetail.duplicar}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleStartHistDelete()}
+                disabled={!canDeleteHist || modalBusy}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DC4545]/30 bg-white px-3 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-[#DC4545] hover:bg-[#DC4545]/8 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ml-auto"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>
+                  {histDeletePreviewLoading ? t.forms.verificando : t.asientoDetail.eliminar}
+                </span>
+              </button>
+            </div>
+          ) : undefined
+        ) : detail ? (
+          <div className="w-full flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setEditing(true);
+              }}
+              disabled={!canEdit || deleting || duplicating}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#009B70] px-4 min-h-[40px] sm:min-h-[38px] text-xs font-semibold text-white hover:bg-[#006B52] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              <span>{t.asientoDetail.editar}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleDuplicate()}
+              disabled={!canDuplicate || deleting || duplicating}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span>{duplicating ? t.asientoDetail.duplicando : t.asientoDetail.duplicar}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setConfirmingDelete((v) => !v);
+              }}
+              disabled={!canDelete || deleting || duplicating}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DC4545]/30 bg-white px-3.5 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-[#DC4545] hover:bg-[#DC4545]/8 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ml-auto"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{t.asientoDetail.eliminar}</span>
+            </button>
+          </div>
+        ) : undefined
+      }
+    >
+      <div className="space-y-3.5">
+        {loadingLocal && !detail && !historicalDetail ? (
+          <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
+            <RefreshCw className="h-4 w-4 animate-spin text-[#009B70]" />
+            <span>{t.common.loading}</span>
+          </div>
+        ) : isHistoricalView ? (
+          !historicalDetail ? (
+            <div className="py-10 text-center text-xs text-slate-500">
+              {t.asientoDetail.sinLineas}
+            </div>
+          ) : histEditing && histDraft ? (
+            <form id="hist-edit-form" onSubmit={(e) => void handleHistEditSubmit(e)} className="space-y-3">
+              {/* Fecha + TC histórico */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="hist-edit-fecha" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    {t.asientoDetail.fecha}
+                  </label>
+                  <input
+                    id="hist-edit-fecha"
+                    type="date"
+                    required
+                    min={historicalDetail.gestionFechaInicio || undefined}
+                    max={historicalDetail.gestionFechaFin || undefined}
+                    value={histDraft.fecha}
+                    onChange={(e) => updateHistDraft({ fecha: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs tabular-nums text-slate-900 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="hist-edit-tc" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    {t.asientoDetail.tcHistorico}
+                  </label>
+                  <input
+                    id="hist-edit-tc"
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={histDraft.tcText}
+                    onChange={(e) => updateHistDraft({ tcText: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs font-semibold tabular-nums text-right text-slate-900 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
+                  />
+                </div>
               </div>
-            ) : histEditing && histDraft ? (
-              <form id="hist-edit-form" onSubmit={(e) => void handleHistEditSubmit(e)} className="space-y-3">
-                {/* Fecha + TC histórico */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="hist-edit-fecha" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {t.asientoDetail.fecha}
-                    </label>
-                    <input
-                      id="hist-edit-fecha"
-                      type="date"
-                      required
-                      min={historicalDetail.gestionFechaInicio || undefined}
-                      max={historicalDetail.gestionFechaFin || undefined}
-                      value={histDraft.fecha}
-                      onChange={(e) => updateHistDraft({ fecha: e.target.value })}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="hist-edit-tc" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {t.asientoDetail.tcHistorico}
-                    </label>
-                    <input
-                      id="hist-edit-tc"
-                      type="text"
-                      inputMode="decimal"
-                      required
-                      value={histDraft.tcText}
-                      onChange={(e) => updateHistDraft({ tcText: e.target.value })}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-mono tabular-nums text-right text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    />
+
+              {/* Cuenta */}
+              <div>
+                <label htmlFor="hist-edit-cuenta" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {t.asientoDetail.cuenta}
+                </label>
+                <AccountCombobox
+                  id="hist-edit-cuenta"
+                  accounts={imputableAccounts}
+                  value={histDraft.cuentaId}
+                  onChange={(accId) => updateHistDraft({ cuentaId: accId })}
+                />
+              </div>
+
+              {/* Moneda + Debe + Haber */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                <div className="sm:col-span-4">
+                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    {t.asientoDetail.monedaOriginal}
+                  </span>
+                  <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-[#F3F6F5] p-0.5 min-h-[40px] sm:min-h-[38px]">
+                    {(['Bs', 'USD'] as CurrencyCode[]).map((cur) => (
+                      <button
+                        key={cur}
+                        type="button"
+                        onClick={() => updateHistDraft({ monedaOriginal: cur })}
+                        className={`rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                          histDraft.monedaOriginal === cur
+                            ? 'bg-[#009B70] text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {cur}
+                      </button>
+                    ))}
                   </div>
                 </div>
-
-                {/* Cuenta */}
-                <div>
-                  <label htmlFor="hist-edit-cuenta" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    {t.asientoDetail.cuenta}
+                <div className="sm:col-span-4">
+                  <label htmlFor="hist-edit-debe" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    {t.asientoDetail.debe} ({histDraft.monedaOriginal})
                   </label>
-                  <AccountCombobox
-                    id="hist-edit-cuenta"
-                    accounts={imputableAccounts}
-                    value={histDraft.cuentaId}
-                    onChange={(accId) => updateHistDraft({ cuentaId: accId })}
+                  <input
+                    id="hist-edit-debe"
+                    type="text"
+                    inputMode="decimal"
+                    value={histDraft.debeText}
+                    onChange={(e) => updateHistDraft({ debeText: e.target.value })}
+                    onBlur={() => {
+                      const val = toNullableNumber(histDraft.debeText);
+                      if (val !== null) {
+                        const nextText = formatMonetaryInput(val);
+                        if (nextText !== histDraft.debeText) {
+                          setHistDraft((prev) => (prev ? { ...prev, debeText: nextText } : prev));
+                        }
+                      }
+                    }}
+                    placeholder="0,00"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs font-bold tabular-nums text-right text-slate-900 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
+                  />
+                  {histEquivalents.debe !== null && (
+                    <p className="mt-1 text-[11px] tabular-nums text-[#006B52] text-right">
+                      {t.forms.equivalente}: {formatAmount(histEquivalents.debe, lang)}{' '}
+                      {histDraft.monedaOriginal === 'Bs' ? 'USD' : 'Bs'}
+                    </p>
+                  )}
+                </div>
+                <div className="sm:col-span-4">
+                  <label htmlFor="hist-edit-haber" className="block text-[11px] font-semibold text-[#1E5CA8] mb-1">
+                    {t.asientoDetail.haber} ({histDraft.monedaOriginal})
+                  </label>
+                  <input
+                    id="hist-edit-haber"
+                    type="text"
+                    inputMode="decimal"
+                    value={histDraft.haberText}
+                    onChange={(e) => updateHistDraft({ haberText: e.target.value })}
+                    onBlur={() => {
+                      const val = toNullableNumber(histDraft.haberText);
+                      if (val !== null) {
+                        const nextText = formatMonetaryInput(val);
+                        if (nextText !== histDraft.haberText) {
+                          setHistDraft((prev) => (prev ? { ...prev, haberText: nextText } : prev));
+                        }
+                      }
+                    }}
+                    placeholder="0,00"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs font-bold tabular-nums text-right text-[#1E5CA8] focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
+                  />
+                  {histEquivalents.haber !== null && (
+                    <p className="mt-1 text-[11px] tabular-nums text-[#006B52] text-right">
+                      {t.forms.equivalente}: {formatAmount(histEquivalents.haber, lang)}{' '}
+                      {histDraft.monedaOriginal === 'Bs' ? 'USD' : 'Bs'}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Glosa 1 + Optional Glosa 2 */}
+              <div className="space-y-2">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label htmlFor="hist-edit-glosa1" className="text-[11px] font-semibold text-slate-600">
+                      {t.asientoDetail.glosa1}
+                    </label>
+                    {!showHistGlosa2 ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowHistGlosa2(true)}
+                        className="text-[11px] font-semibold text-[#006B52] hover:text-[#009B70] cursor-pointer"
+                      >
+                        {t.forms.anadirGlosa}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowHistGlosa2(false);
+                          updateHistDraft({ glosa2: '' });
+                        }}
+                        className="text-[11px] font-medium text-slate-500 hover:text-slate-700 cursor-pointer"
+                      >
+                        {t.forms.ocultarGlosa2}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id="hist-edit-glosa1"
+                    type="text"
+                    value={histDraft.glosa1}
+                    onChange={(e) => updateHistDraft({ glosa1: e.target.value })}
+                    placeholder={t.forms.glosa1Placeholder}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[38px] text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
                   />
                 </div>
 
-                {/* Moneda + Debe + Haber */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
-                  <div className="sm:col-span-4">
-                    <span className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {t.asientoDetail.monedaOriginal}
-                    </span>
-                    <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-0.5 min-h-[38px]">
-                      {(['Bs', 'USD'] as CurrencyCode[]).map((cur) => (
-                        <button
-                          key={cur}
-                          type="button"
-                          onClick={() => updateHistDraft({ monedaOriginal: cur })}
-                          className={`rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                            histDraft.monedaOriginal === cur
-                              ? 'bg-emerald-600 text-white'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          {cur}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="sm:col-span-4">
-                    <label htmlFor="hist-edit-debe" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {t.asientoDetail.debe} ({histDraft.monedaOriginal})
-                    </label>
-                    <input
-                      id="hist-edit-debe"
-                      type="text"
-                      inputMode="decimal"
-                      value={histDraft.debeText}
-                      onChange={(e) => updateHistDraft({ debeText: e.target.value })}
-                      onBlur={() => {
-                        const val = toNullableNumber(histDraft.debeText);
-                        if (val !== null) {
-                          const nextText = formatMonetaryInput(val);
-                          if (nextText !== histDraft.debeText) {
-                            setHistDraft((prev) => (prev ? { ...prev, debeText: nextText } : prev));
-                          }
-                        }
-                      }}
-                      placeholder="0,00"
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-mono font-bold tabular-nums text-right text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    />
-                    {histEquivalents.debe !== null && (
-                      <p className="mt-1 text-[11px] font-mono tabular-nums text-emerald-700 text-right">
-                        {t.forms.equivalente}: {formatAmount(histEquivalents.debe, lang)}{' '}
-                        {histDraft.monedaOriginal === 'Bs' ? 'USD' : 'Bs'}
-                      </p>
-                    )}
-                  </div>
-                  <div className="sm:col-span-4">
-                    <label htmlFor="hist-edit-haber" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {t.asientoDetail.haber} ({histDraft.monedaOriginal})
-                    </label>
-                    <input
-                      id="hist-edit-haber"
-                      type="text"
-                      inputMode="decimal"
-                      value={histDraft.haberText}
-                      onChange={(e) => updateHistDraft({ haberText: e.target.value })}
-                      onBlur={() => {
-                        const val = toNullableNumber(histDraft.haberText);
-                        if (val !== null) {
-                          const nextText = formatMonetaryInput(val);
-                          if (nextText !== histDraft.haberText) {
-                            setHistDraft((prev) => (prev ? { ...prev, haberText: nextText } : prev));
-                          }
-                        }
-                      }}
-                      placeholder="0,00"
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-mono font-bold tabular-nums text-right text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    />
-                    {histEquivalents.haber !== null && (
-                      <p className="mt-1 text-[11px] font-mono tabular-nums text-emerald-700 text-right">
-                        {t.forms.equivalente}: {formatAmount(histEquivalents.haber, lang)}{' '}
-                        {histDraft.monedaOriginal === 'Bs' ? 'USD' : 'Bs'}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Glosa 1 + Optional Glosa 2 */}
-                <div className="space-y-2">
+                {showHistGlosa2 && (
                   <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="hist-edit-glosa1" className="text-[11px] font-semibold text-slate-600">
-                        {t.asientoDetail.glosa1}
-                      </label>
-                      {!showHistGlosa2 ? (
-                        <button
-                          type="button"
-                          onClick={() => setShowHistGlosa2(true)}
-                          className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
-                        >
-                          {t.forms.anadirGlosa}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHistGlosa2(false);
-                            updateHistDraft({ glosa2: '' });
-                          }}
-                          className="text-[11px] font-medium text-slate-500 hover:text-slate-700 cursor-pointer"
-                        >
-                          {t.forms.ocultarGlosa2}
-                        </button>
-                      )}
-                    </div>
+                    <label htmlFor="hist-edit-glosa2" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      {t.asientoDetail.glosa2}
+                    </label>
                     <input
-                      id="hist-edit-glosa1"
+                      id="hist-edit-glosa2"
                       type="text"
-                      value={histDraft.glosa1}
-                      onChange={(e) => updateHistDraft({ glosa1: e.target.value })}
-                      placeholder={t.forms.glosa1Placeholder}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                      value={histDraft.glosa2}
+                      onChange={(e) => updateHistDraft({ glosa2: e.target.value })}
+                      placeholder={t.forms.glosa2Placeholder}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[38px] text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
                     />
                   </div>
+                )}
+              </div>
 
-                  {showHistGlosa2 && (
+              {/* Imbalance preview confirmation when requiereConfirmacion is true */}
+              {histEditPreview && (
+                <div className="rounded-xl border border-[#E89B19]/40 bg-[#E89B19]/10 p-3.5 space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-[#E89B19] shrink-0 mt-0.5" />
                     <div>
-                      <label htmlFor="hist-edit-glosa2" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        {t.asientoDetail.glosa2}
-                      </label>
-                      <input
-                        id="hist-edit-glosa2"
-                        type="text"
-                        value={histDraft.glosa2}
-                        onChange={(e) => updateHistDraft({ glosa2: e.target.value })}
-                        placeholder={t.forms.glosa2Placeholder}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                      />
+                      <p className="text-xs font-semibold text-amber-950">
+                        {t.asientoDetail.previewDescuadreTitle}
+                      </p>
+                      <p className="text-xs text-amber-900 mt-0.5">
+                        {t.asientoDetail.previewDescuadreDesc}
+                      </p>
                     </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 rounded-lg border border-[#E89B19]/30 bg-white/90 p-2.5 text-xs">
+                    <div>
+                      <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        {t.asientoDetail.descuadreAnterior}
+                      </span>
+                      <span className="font-semibold tabular-nums text-slate-900">
+                        {formatAmount(histEditPreview.result.diferenciaAntesBs, lang)} Bs
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        {t.asientoDetail.nuevoDescuadre}
+                      </span>
+                      <span className="font-semibold tabular-nums text-[#B26E06]">
+                        {formatAmount(histEditPreview.result.diferenciaDespuesBs, lang)} Bs
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        {t.asientoDetail.variacion}
+                      </span>
+                      <span className="font-semibold tabular-nums text-[#DC4545]">
+                        {histEditPreview.result.variacionBs > 0 ? '+' : ''}
+                        {formatAmount(histEditPreview.result.variacionBs, lang)} Bs
+                      </span>
+                    </div>
+                  </div>
+                  {histEditPreview.result.advertencias.length > 0 && (
+                    <ul className="list-disc pl-5 text-xs text-amber-900 space-y-0.5">
+                      {histEditPreview.result.advertencias.map((msg, i) => (
+                        <li key={i}>{msg}</li>
+                      ))}
+                    </ul>
                   )}
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setHistEditPreview(null)}
+                      disabled={histSaving}
+                      className="rounded-xl border border-slate-200 bg-white px-3 min-h-[36px] text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      {t.forms.cancelar}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void commitHistoricalUpdate(histEditPreview.changes, true)}
+                      disabled={histSaving}
+                      className="rounded-xl bg-[#E89B19] px-3.5 min-h-[36px] text-xs font-semibold text-white hover:bg-[#C67F0C] cursor-pointer disabled:opacity-50"
+                    >
+                      {histSaving ? t.forms.guardando : t.asientoDetail.confirmarDescuadreGuardar}
+                    </button>
+                  </div>
                 </div>
+              )}
 
-                {/* Imbalance preview confirmation when requiereConfirmacion is true */}
-                {histEditPreview && (
-                  <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 space-y-2.5">
-                    <div className="flex items-start gap-2">
-                      <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-                      <div>
-                        <p className="text-xs font-semibold text-amber-950">
-                          {t.asientoDetail.previewDescuadreTitle}
-                        </p>
-                        <p className="text-xs text-amber-900 mt-0.5">
-                          {t.asientoDetail.previewDescuadreDesc}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 rounded-lg border border-amber-200 bg-white/80 p-2.5 text-xs">
-                      <div>
-                        <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                          {t.asientoDetail.descuadreAnterior}
-                        </span>
-                        <span className="font-mono font-semibold tabular-nums text-slate-900">
-                          {formatAmount(histEditPreview.result.diferenciaAntesBs, lang)} Bs
-                        </span>
-                      </div>
-                      <div>
-                        <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                          {t.asientoDetail.nuevoDescuadre}
-                        </span>
-                        <span className="font-mono font-semibold tabular-nums text-amber-800">
-                          {formatAmount(histEditPreview.result.diferenciaDespuesBs, lang)} Bs
-                        </span>
-                      </div>
-                      <div>
-                        <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                          {t.asientoDetail.variacion}
-                        </span>
-                        <span className="font-mono font-semibold tabular-nums text-rose-700">
-                          {histEditPreview.result.variacionBs > 0 ? '+' : ''}
-                          {formatAmount(histEditPreview.result.variacionBs, lang)} Bs
-                        </span>
-                      </div>
-                    </div>
-                    {histEditPreview.result.advertencias.length > 0 && (
-                      <ul className="list-disc pl-5 text-xs text-amber-900 space-y-0.5">
-                        {histEditPreview.result.advertencias.map((msg, i) => (
-                          <li key={i}>{msg}</li>
-                        ))}
-                      </ul>
-                    )}
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setHistEditPreview(null)}
-                        disabled={histSaving}
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                      >
-                        {t.forms.cancelar}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void commitHistoricalUpdate(histEditPreview.changes, true)}
-                        disabled={histSaving}
-                        className="rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer disabled:opacity-50"
-                      >
-                        {histSaving ? t.forms.guardando : t.asientoDetail.confirmarDescuadreGuardar}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {error && (
-                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-rose-800">
-                    <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
-                    <span>{error}</span>
-                  </div>
-                )}
-              </form>
-            ) : (
+              {error && (
+                <div className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3.5 py-2.5 flex items-start gap-2 text-xs text-[#B83232]">
+                  <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+              )}
+            </form>
+          ) : (
               <div className="space-y-3">
                 {/* Lock restriction notice for historical movement */}
                 {historicalLockReasons.length > 0 && (
@@ -1167,46 +1279,38 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
             </div>
           ) : (
             <>
-              {/* Metadata bar */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 rounded-xl border border-slate-200 bg-slate-50/70 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden">
-                <div className="px-3 py-2">
-                  <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+              {/* Metadata bar — 4 clean columns (Fecha, TC, Gestión, Estado) */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 rounded-xl border border-slate-200/90 bg-[#F7FAF8] divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 overflow-hidden">
+                <div className="px-3.5 py-2.5">
+                  <span className="block text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
                     {t.asientoDetail.fecha}
                   </span>
-                  <span className="font-mono text-xs font-semibold text-slate-900">
+                  <span className="tabular-nums text-[13px] font-semibold text-slate-900">
                     {formatDateDDMMYYYY(detail.fecha)}
                   </span>
                 </div>
-                <div className="px-3 py-2">
-                  <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                <div className="px-3.5 py-2.5">
+                  <span className="block text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
                     {t.asientoDetail.tc}
                   </span>
-                  <span className="font-mono text-xs font-semibold tabular-nums text-emerald-700">
+                  <span className="tabular-nums text-[13px] font-semibold text-[#006B52]">
                     {formatRate(detail.tc, lang)}
                   </span>
                 </div>
-                <div className="px-3 py-2">
-                  <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                <div className="px-3.5 py-2.5">
+                  <span className="block text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
                     {t.asientoDetail.gestion}
                   </span>
-                  <span className="font-mono text-xs font-semibold text-slate-800">
+                  <span className="tabular-nums text-[13px] font-semibold text-slate-800">
                     {detail.gestion ? formatGestionLabel(detail.gestion) : t.common.noData}
                   </span>
                 </div>
-                <div className="px-3 py-2">
-                  <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                <div className="px-3.5 py-2.5">
+                  <span className="block text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
                     {t.asientoDetail.estado}
                   </span>
-                  <span className="text-xs font-medium text-slate-800">
+                  <span className="text-[13px] font-medium text-slate-800">
                     {detail.estado || t.common.noData}
-                  </span>
-                </div>
-                <div className="px-3 py-2 col-span-2 sm:col-span-1">
-                  <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                    {t.asientoDetail.version}
-                  </span>
-                  <span className="font-mono text-xs text-slate-700">
-                    {detail.version !== '' && detail.version !== undefined ? String(detail.version) : t.common.noData}
                   </span>
                 </div>
               </div>
@@ -1224,11 +1328,11 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
               )}
 
               {/* Lines table */}
-              <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div className="rounded-xl border border-slate-200/90 bg-white overflow-hidden">
                 <div className="overflow-x-auto ledger-scroll">
                   <table className="w-full border-collapse text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                      <tr className="border-b border-slate-200 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
                         {hasDistinctLineDates && (
                           <th className="py-2 px-2.5 text-left border-r border-slate-200/70 whitespace-nowrap">
                             {t.diario.cols.fecha}
@@ -1248,19 +1352,19 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
                         <th className="py-2 px-2.5 text-right border-r border-slate-200/70 whitespace-nowrap">
                           {t.forms.debeBs}
                         </th>
-                        <th className="py-2 px-2.5 text-right border-r border-slate-200/70 whitespace-nowrap">
+                        <th className="py-2 px-2.5 text-right border-r border-slate-200/70 whitespace-nowrap text-[#1E5CA8]">
                           {t.forms.haberBs}
                         </th>
                         <th className="py-2 px-2.5 text-right border-r border-slate-200/70 whitespace-nowrap">
                           {t.forms.debeUsd}
                         </th>
-                        <th className="py-2 px-2.5 text-right whitespace-nowrap">
+                        <th className="py-2 px-2.5 text-right whitespace-nowrap text-[#1E5CA8]">
                           {t.forms.haberUsd}
                         </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {detail.lineas.length === 0 ? (
+                      {detailLines.length === 0 ? (
                         <tr>
                           <td
                             colSpan={6 + (hasGlosa2 ? 1 : 0) + (hasDistinctLineDates ? 1 : 0)}
@@ -1270,7 +1374,7 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
                           </td>
                         </tr>
                       ) : (
-                        detail.lineas.map((line, idx) => {
+                        detailLines.map((line, idx) => {
                           const acc = accountsByKey.get(line.ID_Cuenta) || (line.codigo ? accountsByKey.get(line.codigo) : undefined);
                           const label = acc
                             ? `${acc.codigo} — ${getAccountDisplayName(acc, lang)}`
@@ -1279,9 +1383,9 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
                           const isUsdOrig = line.Moneda_Original === 'USD';
 
                           return (
-                            <tr key={line.id || `dl-${idx}`} className="hover:bg-slate-50/60">
+                            <tr key={line.id || `dl-${idx}`} className="hover:bg-[#F7FAF8]">
                               {hasDistinctLineDates && (
-                                <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono text-slate-600 whitespace-nowrap">
+                                <td className="py-1.5 px-2.5 border-r border-slate-100 tabular-nums text-slate-600 whitespace-nowrap">
                                   {formatDateDDMMYYYY(line.fecha || detail.fecha)}
                                 </td>
                               )}
@@ -1297,29 +1401,29 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
                                 </td>
                               )}
                               <td
-                                className={`py-1.5 px-2.5 border-r border-slate-100 text-right font-mono tabular-nums whitespace-nowrap ${
+                                className={`py-1.5 px-2.5 border-r border-slate-100 text-right tabular-nums whitespace-nowrap ${
                                   isBsOrig && line.debeBs > 0 ? 'font-bold text-slate-900' : 'text-slate-700'
                                 }`}
                               >
                                 {line.debeBs > 0 ? formatAmount(line.debeBs, lang) : ''}
                               </td>
                               <td
-                                className={`py-1.5 px-2.5 border-r border-slate-100 text-right font-mono tabular-nums whitespace-nowrap ${
-                                  isBsOrig && line.haberBs > 0 ? 'font-bold text-slate-900' : 'text-slate-700'
+                                className={`py-1.5 px-2.5 border-r border-slate-100 text-right tabular-nums whitespace-nowrap ${
+                                  isBsOrig && line.haberBs > 0 ? 'font-bold text-[#1E5CA8]' : 'text-[#1E5CA8]/80'
                                 }`}
                               >
                                 {line.haberBs > 0 ? formatAmount(line.haberBs, lang) : ''}
                               </td>
                               <td
-                                className={`py-1.5 px-2.5 border-r border-slate-100 text-right font-mono tabular-nums whitespace-nowrap ${
-                                  isUsdOrig && line.debeUsd > 0 ? 'font-bold text-emerald-800' : 'text-slate-600'
+                                className={`py-1.5 px-2.5 border-r border-slate-100 text-right tabular-nums whitespace-nowrap ${
+                                  isUsdOrig && line.debeUsd > 0 ? 'font-bold text-slate-900' : 'text-slate-600'
                                 }`}
                               >
                                 {line.debeUsd > 0 ? formatAmount(line.debeUsd, lang) : ''}
                               </td>
                               <td
-                                className={`py-1.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap ${
-                                  isUsdOrig && line.haberUsd > 0 ? 'font-bold text-emerald-800' : 'text-slate-600'
+                                className={`py-1.5 px-2.5 text-right tabular-nums whitespace-nowrap ${
+                                  isUsdOrig && line.haberUsd > 0 ? 'font-bold text-[#1E5CA8]' : 'text-[#1E5CA8]/80'
                                 }`}
                               >
                                 {line.haberUsd > 0 ? formatAmount(line.haberUsd, lang) : ''}
@@ -1329,25 +1433,25 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
                         })
                       )}
                     </tbody>
-                    {detail.lineas.length > 0 && (
+                    {detailLines.length > 0 && (
                       <tfoot>
-                        <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-slate-900">
+                        <tr className="border-t-2 border-slate-200 bg-[#EFF4F2]/80 font-semibold text-slate-900">
                           <td
                             colSpan={2 + (hasGlosa2 ? 1 : 0) + (hasDistinctLineDates ? 1 : 0)}
                             className="py-2 px-2.5 border-r border-slate-200/70"
                           >
                             {t.forms.totales}
                           </td>
-                          <td className="py-2 px-2.5 text-right font-mono tabular-nums border-r border-slate-200/70 whitespace-nowrap">
+                          <td className="py-2 px-2.5 text-right tabular-nums border-r border-slate-200/70 whitespace-nowrap">
                             {formatAmount(totals.debeBs, lang)}
                           </td>
-                          <td className="py-2 px-2.5 text-right font-mono tabular-nums border-r border-slate-200/70 whitespace-nowrap">
+                          <td className="py-2 px-2.5 text-right tabular-nums text-[#1E5CA8] border-r border-slate-200/70 whitespace-nowrap">
                             {formatAmount(totals.haberBs, lang)}
                           </td>
-                          <td className="py-2 px-2.5 text-right font-mono tabular-nums border-r border-slate-200/70 whitespace-nowrap">
+                          <td className="py-2 px-2.5 text-right tabular-nums border-r border-slate-200/70 whitespace-nowrap">
                             {formatAmount(totals.debeUsd, lang)}
                           </td>
-                          <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                          <td className="py-2 px-2.5 text-right tabular-nums text-[#1E5CA8] whitespace-nowrap">
                             {formatAmount(totals.haberUsd, lang)}
                           </td>
                         </tr>
@@ -1358,29 +1462,29 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
               </div>
 
               {error && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-rose-800">
-                  <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3.5 py-2.5 flex items-start gap-2 text-xs text-[#B83232]">
+                  <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
                   <span>{error}</span>
                 </div>
               )}
 
               {successMsg && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-emerald-800">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div className="rounded-xl border border-[#009B70]/25 bg-[#E5F5ED]/80 px-3.5 py-2.5 flex items-start gap-2 text-xs text-[#006B52]">
+                  <CheckCircle2 className="h-4 w-4 text-[#009B70] shrink-0 mt-0.5" />
                   <span>{successMsg}</span>
                 </div>
               )}
 
               {/* Explicit inline delete confirmation */}
               {confirmingDelete && (
-                <div className="rounded-xl border border-rose-300 bg-rose-50/90 p-3.5 space-y-2.5">
+                <div className="rounded-xl border border-[#DC4545]/35 bg-[#DC4545]/8 p-3.5 space-y-2.5">
                   <div className="flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                    <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
                     <div>
-                      <p className="text-xs font-semibold text-rose-900">
+                      <p className="text-xs font-semibold text-[#9B2525]">
                         {t.asientoDetail.confirmarEliminarTitle}
                       </p>
-                      <p className="text-xs text-rose-800 mt-0.5">
+                      <p className="text-xs text-[#B83232] mt-0.5">
                         {t.asientoDetail.confirmarEliminarDesc}
                       </p>
                     </div>
@@ -1390,7 +1494,7 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
                       type="button"
                       onClick={() => setConfirmingDelete(false)}
                       disabled={deleting}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      className="rounded-xl border border-slate-200 bg-white px-3 min-h-[36px] text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                     >
                       {t.forms.cancelar}
                     </button>
@@ -1398,7 +1502,7 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
                       type="button"
                       onClick={() => void handleDelete()}
                       disabled={deleting}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#DC4545] px-3.5 min-h-[36px] text-xs font-semibold text-white hover:bg-[#B83232] cursor-pointer disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>{deleting ? t.asientoDetail.eliminando : t.asientoDetail.siEliminar}</span>
@@ -1408,147 +1512,7 @@ export const AsientoDetailModal: React.FC<AsientoDetailModalProps> = ({
               )}
             </>
           )}
-        </div>
-
-        {/* Footer actions */}
-        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          {isHistoricalView ? (
-            histEditing ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHistEditing(false);
-                    setHistEditPreview(null);
-                    setError(null);
-                  }}
-                  disabled={histSaving || histPreviewLoading}
-                  className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-40"
-                >
-                  {t.forms.cancelar}
-                </button>
-                <button
-                  type="submit"
-                  form="hist-edit-form"
-                  disabled={histSaving || histPreviewLoading || Boolean(histEditPreview)}
-                  className="rounded-lg bg-emerald-600 px-4 py-2 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  {histSaving
-                    ? t.forms.guardando
-                    : histPreviewLoading
-                      ? t.forms.verificando
-                      : t.forms.actualizar}
-                </button>
-              </>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  {historicalDetail && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleStartHistEdit}
-                        disabled={!canEditHist || modalBusy}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        <span>{t.asientoDetail.editar}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setError(null);
-                          setDuplicatingHistorical(true);
-                        }}
-                        disabled={!canDuplicateHist || modalBusy}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                        <span>{t.asientoDetail.duplicar}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleStartHistDelete()}
-                        disabled={!canDeleteHist || modalBusy}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-2 min-h-[38px] text-xs font-medium text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>
-                          {histDeletePreviewLoading ? t.forms.verificando : t.asientoDetail.eliminar}
-                        </span>
-                      </button>
-                    </>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onClose}
-                  disabled={modalBusy}
-                  className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-40 ml-auto"
-                >
-                  {t.pwa.close}
-                </button>
-              </>
-            )
-          ) : (
-            <>
-              <div className="flex flex-wrap items-center gap-2">
-                {detail && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError(null);
-                        setEditing(true);
-                      }}
-                      disabled={!canEdit || deleting || duplicating}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                      <span>{t.asientoDetail.editar}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleDuplicate()}
-                      disabled={!canDuplicate || deleting || duplicating}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      <span>{duplicating ? t.asientoDetail.duplicando : t.asientoDetail.duplicar}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError(null);
-                        setConfirmingDelete((v) => !v);
-                      }}
-                      disabled={!canDelete || deleting || duplicating}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-2 min-h-[38px] text-xs font-medium text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>{t.asientoDetail.eliminar}</span>
-                    </button>
-                  </>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={deleting || duplicating}
-                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-40 ml-auto"
-              >
-                {t.pwa.close}
-              </button>
-            </>
-          )}
-        </div>
       </div>
-    </div>
+    </AdaptiveModal>
   );
 };

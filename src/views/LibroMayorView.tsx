@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Columns3, RefreshCw, RotateCcw } from 'lucide-react';
 import { AsientoDetailModal } from '../components/AsientoDetailModal';
-import { ExcelExportButton } from '../components/ExcelExportButton';
-import { ReportPrintActions } from '../components/ReportPrintActions';
 import { EmptyStateBox, ErrorStateBox } from '../components/StateFeedback';
-import { SegmentedControl } from '../components/ui/AppleUI';
+import { ResponsiveExportBar, SegmentedControl, StickyTableContainer } from '../components/ui/AppleUI';
+import { useViewport } from '../hooks/useViewport';
 import { useI18n } from '../i18n/I18nContext';
 import { computeLibroMayorLocal, type ReportValidationState } from '../local/accountingEngine';
 import {
@@ -98,46 +97,46 @@ interface LedgerTableRowProps {
 const LedgerTableRow = React.memo<LedgerTableRowProps>(({ row, visibleCols, lang, onSelect }) => (
   <tr
     onClick={() => onSelect(row)}
-    className="hover:bg-emerald-50/45 transition-colors cursor-pointer"
+    className="odd:bg-white even:bg-[#FAFDFC] hover:bg-[#E5F5ED]/60 transition-colors cursor-pointer"
   >
     {visibleCols.map((col, cIdx) => {
       let content: React.ReactNode;
       switch (col) {
         case 'fecha':
           content = (
-            <span className="font-mono text-slate-600 whitespace-nowrap">
+            <span className="tabular-nums text-slate-600 whitespace-nowrap">
               {formatDateDDMMYYYY(row.fecha)}
             </span>
           );
           break;
         case 'glosa1':
-          content = <span className="text-slate-800">{row.glosa1 || ''}</span>;
+          content = <span className="text-slate-800 font-medium">{row.glosa1 || ''}</span>;
           break;
         case 'glosa2':
           content = <span className="text-slate-500">{row.glosa2 || ''}</span>;
           break;
         case 'tc':
           content = (
-            <span className="font-mono tabular-nums text-slate-500">{formatRate(row.tc, lang)}</span>
+            <span className="tabular-nums text-slate-500">{formatRate(row.tc, lang)}</span>
           );
           break;
         case 'saldoUsd':
           content = (
-            <span className="font-mono font-medium tabular-nums text-emerald-800">
+            <span className="font-semibold tabular-nums text-[#006B52]">
               {row.saldoUsd !== null && row.saldoUsd !== undefined ? formatAmount(row.saldoUsd, lang) : ''}
             </span>
           );
           break;
         case 'saldoBs':
           content = (
-            <span className="font-mono font-medium tabular-nums text-slate-800">
+            <span className="font-semibold tabular-nums text-slate-800">
               {row.saldoBs !== null && row.saldoBs !== undefined ? formatAmount(row.saldoBs, lang) : ''}
             </span>
           );
           break;
         case 'saldoHoyBs':
           content = (
-            <span className="font-mono font-semibold tabular-nums text-slate-900">
+            <span className="font-bold tabular-nums text-slate-900">
               {row.saldoHoyBs !== null && row.saldoHoyBs !== undefined ? formatAmount(row.saldoHoyBs, lang) : ''}
             </span>
           );
@@ -145,8 +144,13 @@ const LedgerTableRow = React.memo<LedgerTableRowProps>(({ row, visibleCols, lang
         default: {
           const val = row[col] as number | null | undefined;
           const isUsd = col === 'debeUsd' || col === 'haberUsd';
+          const isZero = val === null || val === undefined || Math.abs(val) < 0.0001;
           content = (
-            <span className={`font-mono tabular-nums ${isUsd ? 'text-emerald-800/90' : 'text-slate-800'}`}>
+            <span
+              className={`tabular-nums ${
+                isZero ? 'text-slate-300' : isUsd ? 'text-[#006B52] font-medium' : 'text-slate-900 font-medium'
+              }`}
+            >
               {val !== null && val !== undefined ? formatAmount(val, lang) : ''}
             </span>
           );
@@ -163,8 +167,8 @@ const LedgerTableRow = React.memo<LedgerTableRowProps>(({ row, visibleCols, lang
                 : col === 'glosa2'
                   ? 'max-w-[200px] truncate'
                   : 'whitespace-nowrap'
-          } ${col === 'saldoHoyBs' ? 'bg-slate-50/40' : ''} ${
-            cIdx < visibleCols.length - 1 ? 'border-r border-slate-100/90' : ''
+          } ${col === 'saldoHoyBs' ? 'bg-[#F2F7F5]/75' : ''} ${
+            cIdx < visibleCols.length - 1 ? 'border-r border-slate-100' : ''
           }`}
         >
           {content}
@@ -173,6 +177,124 @@ const LedgerTableRow = React.memo<LedgerTableRowProps>(({ row, visibleCols, lang
     })}
   </tr>
 ));
+
+interface MobileLedgerCardProps {
+  row: LedgerRow;
+  visibleCols: MayorColumnKey[];
+  lang: 'es' | 'de';
+  debeLabel: string;
+  haberLabel: string;
+  saldoLabel: string;
+  hideDate?: boolean;
+  onSelect: (row: LedgerRow) => void;
+}
+
+const MobileLedgerCard = React.memo<MobileLedgerCardProps>(
+  ({ row, visibleCols, lang, debeLabel, haberLabel, saldoLabel, hideDate = false, onSelect }) => {
+    const colSet = new Set(visibleCols);
+    const debeBs = typeof row.debeBs === 'number' ? row.debeBs : 0;
+    const haberBs = typeof row.haberBs === 'number' ? row.haberBs : 0;
+    const debeUsd = typeof row.debeUsd === 'number' ? row.debeUsd : 0;
+    const haberUsd = typeof row.haberUsd === 'number' ? row.haberUsd : 0;
+
+    const isDebe = Math.abs(debeBs) >= 0.005 || Math.abs(debeUsd) >= 0.005;
+    const isHaber = !isDebe && (Math.abs(haberBs) >= 0.005 || Math.abs(haberUsd) >= 0.005);
+
+    const amountBs = isDebe ? debeBs : haberBs;
+    const amountUsd = isDebe ? debeUsd : haberUsd;
+
+    const showSaldoBs = colSet.has('saldoBs') && row.saldoBs !== null && row.saldoBs !== undefined;
+    const showSaldoHoy = colSet.has('saldoHoyBs') && row.saldoHoyBs !== null && row.saldoHoyBs !== undefined;
+    const showSaldoUsd = colSet.has('saldoUsd') && row.saldoUsd !== null && row.saldoUsd !== undefined;
+    const showTc = colSet.has('tc') && row.tc !== null && row.tc !== undefined;
+
+    return (
+      <button
+        type="button"
+        onClick={() => onSelect(row)}
+        className="w-full text-left px-3 py-2 hover:bg-[#E5F5ED]/35 active:bg-[#E5F5ED]/65 transition-colors cursor-pointer"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {!hideDate && colSet.has('fecha') && (
+                <span className="text-[11px] font-medium tabular-nums text-slate-500">
+                  {formatDateDDMMYYYY(row.fecha)}
+                </span>
+              )}
+              {(isDebe || isHaber) && (
+                <span
+                  className={`inline-flex items-center rounded px-1.5 py-[1px] text-[10px] font-bold uppercase tracking-wide shrink-0 ${
+                    isDebe
+                      ? 'bg-slate-200/80 text-slate-700'
+                      : 'bg-[#EBF3FD] text-[#1B5EA8]'
+                  }`}
+                >
+                  {isDebe ? debeLabel : haberLabel}
+                </span>
+              )}
+              {showTc && (
+                <span className="text-[10.5px] tabular-nums text-slate-400">
+                  TC {formatRate(row.tc, lang)}
+                </span>
+              )}
+            </div>
+
+            {colSet.has('glosa1') && row.glosa1 && (
+              <p className="mt-0.5 text-[13px] font-semibold text-slate-900 leading-snug line-clamp-2">
+                {row.glosa1}
+              </p>
+            )}
+            {colSet.has('glosa2') && row.glosa2 && (
+              <p className="mt-0.5 text-[11px] text-slate-500 leading-snug line-clamp-1">
+                {row.glosa2}
+              </p>
+            )}
+          </div>
+
+          <div className="text-right shrink-0 space-y-0.5">
+            {(colSet.has('debeBs') || colSet.has('haberBs')) && (
+              <p className="text-[13.5px] font-semibold tabular-nums text-slate-900 whitespace-nowrap leading-snug">
+                {formatAmount(amountBs, lang)}{' '}
+                <span className="text-[10.5px] font-medium text-slate-500">Bs</span>
+              </p>
+            )}
+            {(colSet.has('debeUsd') || colSet.has('haberUsd')) && Math.abs(amountUsd) >= 0.005 && (
+              <p className="text-[11.5px] font-medium tabular-nums text-[#006B52] whitespace-nowrap leading-snug">
+                {formatAmount(amountUsd, lang)} USD
+              </p>
+            )}
+          </div>
+        </div>
+
+        {(showSaldoBs || showSaldoHoy || showSaldoUsd) && (
+          <div className="mt-1.5 pt-1 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] tabular-nums">
+            <span className="font-medium text-slate-400">{saldoLabel}</span>
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              {showSaldoBs && (
+                <span className="font-medium text-slate-700">
+                  {formatAmount(row.saldoBs, lang)} Bs
+                </span>
+              )}
+              {showSaldoHoy &&
+                (!showSaldoBs ||
+                  Math.abs((row.saldoHoyBs ?? 0) - (row.saldoBs ?? 0)) >= 0.005) && (
+                  <span className="font-semibold text-slate-900">
+                    {formatAmount(row.saldoHoyBs, lang)} Bs hoy
+                  </span>
+                )}
+              {showSaldoUsd && (
+                <span className="font-semibold text-[#006B52]">
+                  {formatAmount(row.saldoUsd, lang)} USD
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </button>
+    );
+  }
+);
 
 export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
   selectedGestion,
@@ -183,6 +305,7 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
   onSelectAccount,
 }) => {
   const { t, lang } = useI18n();
+  const { isMobile } = useViewport();
   const localVersion = useLocalDataVersion();
 
   const [showSubtotals, setShowSubtotals] = useState(false);
@@ -200,21 +323,10 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
   const mutatedDuringModalRef = useRef(false);
   const tableScrollRef = useRef<HTMLDivElement>(null);
 
-  // Independent desktop & mobile column configuration
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
-  );
   const [desktopCols, setDesktopCols] = useState<MayorColumnKey[]>(DEFAULT_DESKTOP_COLS);
   const [mobileCols, setMobileCols] = useState<MayorColumnKey[]>(DEFAULT_MOBILE_COLS);
   const [showColumnMenu, setShowColumnMenu] = useState(false);
   const columnMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 1023px)');
-    const handler = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
-    mq.addEventListener('change', handler);
-    return () => mq.removeEventListener('change', handler);
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -249,12 +361,12 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
     return () => document.removeEventListener('mousedown', onOutsideClick);
   }, []);
 
-  const visibleCols = isMobileViewport ? mobileCols : desktopCols;
+  const visibleCols = isMobile ? mobileCols : desktopCols;
 
   const updateVisibleCols = (next: MayorColumnKey[]) => {
     if (next.length === 0) return;
     const ordered = ALL_COLUMNS.filter((c) => next.includes(c));
-    if (isMobileViewport) {
+    if (isMobile) {
       setMobileCols(ordered);
       void writePreferenceLocal(PREF_KEY_MOBILE, ordered);
     } else {
@@ -273,14 +385,15 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
   };
 
   const resetColumns = () => {
-    updateVisibleCols(isMobileViewport ? DEFAULT_MOBILE_COLS : DEFAULT_DESKTOP_COLS);
+    updateVisibleCols(isMobile ? DEFAULT_MOBILE_COLS : DEFAULT_DESKTOP_COLS);
   };
 
   const openAsientoModal = useCallback((row: LedgerRow) => {
     const asientoId = row.asientoId || row.id;
     if (!asientoId) return;
+    const mainEl = document.querySelector<HTMLElement>('[data-ck-main-scroll]');
     savedScrollRef.current = {
-      winY: window.scrollY,
+      winY: mainEl ? mainEl.scrollTop : window.scrollY,
       tableLeft: tableScrollRef.current?.scrollLeft ?? 0,
       tableTop: tableScrollRef.current?.scrollTop ?? 0,
     };
@@ -293,7 +406,12 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
   }, []);
 
   const restoreSavedScroll = () => {
-    window.scrollTo({ top: savedScrollRef.current.winY });
+    const mainEl = document.querySelector<HTMLElement>('[data-ck-main-scroll]');
+    if (mainEl) {
+      mainEl.scrollTo({ top: savedScrollRef.current.winY });
+    } else {
+      window.scrollTo({ top: savedScrollRef.current.winY });
+    }
     if (tableScrollRef.current) {
       tableScrollRef.current.scrollLeft = savedScrollRef.current.tableLeft;
       tableScrollRef.current.scrollTop = savedScrollRef.current.tableTop;
@@ -453,6 +571,7 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
     bs?: number | null;
     usd?: number | null;
     primaryUsdOnly?: boolean;
+    highlight?: boolean;
   }> =
     ledger && isUsdAccount
       ? [
@@ -461,6 +580,7 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
             bs: null,
             usd: ledger.saldoFinalUsd ?? 0,
             primaryUsdOnly: true,
+            highlight: true,
           },
           {
             label: t.mayor.saldoHistoricoSinAjustes,
@@ -490,6 +610,7 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
             label: t.mayor.saldoActualizadoTc,
             bs: ledger.saldoActualizadoBs ?? ledger.saldoFinalBs ?? 0,
             usd: ledger.saldoFinalUsd ?? 0,
+            highlight: true,
           },
         ]
       : [
@@ -502,6 +623,7 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
             label: t.mayor.saldoFinal,
             bs: ledger?.saldoFinalBs,
             usd: ledger?.saldoFinalUsd,
+            highlight: true,
           },
           {
             label: t.mayor.saldoHistorico,
@@ -534,10 +656,10 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
       : null;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+    <div className="space-y-3 sm:space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div>
-          <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
+          <h1 className="text-[19px] sm:text-lg font-bold tracking-tight text-slate-900">
             {t.mayor.title}
           </h1>
           {(validationNote || (usesHistoricalClosingTc && effectiveTc !== null)) && (
@@ -558,7 +680,7 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
             id="mayor-account-select"
             value={selectedAccount}
             onChange={(e) => onSelectAccount(e.target.value)}
-            className="w-full sm:w-72 rounded-xl border border-slate-200/90 bg-white px-3 py-1.5 min-h-[36px] text-xs font-medium text-slate-800 focus:border-emerald-600 focus:outline-none"
+            className="w-full sm:w-72 rounded-xl border border-slate-200/90 bg-white px-3 py-1.5 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-slate-800 focus:border-[#009B70] focus:outline-none shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
           >
             <option value="">{t.mayor.placeholderCuenta}</option>
             {accounts
@@ -574,40 +696,40 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
             <button
               type="button"
               onClick={() => setShowColumnMenu((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-2.5 py-1.5 h-9 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-3 py-1.5 min-h-[38px] sm:min-h-[36px] text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
             >
-              <Columns3 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{t.diario.columnas}</span>
+              <Columns3 className="h-3.5 w-3.5 text-slate-500" />
+              <span>{t.diario.columnas}</span>
             </button>
 
             {showColumnMenu && (
-              <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-slate-200/90 bg-white/98 backdrop-blur-xl p-3 shadow-[0_14px_36px_rgba(15,23,42,0.12)] z-30">
+              <div className="absolute right-0 mt-1.5 w-60 rounded-2xl border border-slate-200/90 ck-glass-sheet p-3 shadow-xl z-30">
                 <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
                   <span className="text-[11px] font-semibold text-slate-600">
-                    {isMobileViewport ? t.diario.columnasMobile : t.diario.columnasDesktop}
+                    {isMobile ? t.diario.columnasMobile : t.diario.columnasDesktop}
                   </span>
                   <button
                     type="button"
                     onClick={resetColumns}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#009B70] hover:text-[#006B52] cursor-pointer"
                   >
                     <RotateCcw className="h-3 w-3" />
                     <span>{t.diario.restablecer}</span>
                   </button>
                 </div>
-                <div className="space-y-1 max-h-64 overflow-y-auto">
+                <div className="space-y-0.5 max-h-64 overflow-y-auto">
                   {ALL_COLUMNS.map((col) => {
                     const checked = visibleCols.includes(col);
                     return (
                       <label
                         key={col}
-                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer select-none"
+                        className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-[#E5F5ED]/50 cursor-pointer select-none"
                       >
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleColumn(col)}
-                          className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                          className="h-4 w-4 rounded border-slate-300 accent-[#009B70]"
                         />
                         <span>{t.mayor.cols[col]}</span>
                       </label>
@@ -618,11 +740,10 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
             )}
           </div>
 
-          <ExcelExportButton
+          <ResponsiveExportBar
             disabled={!selectedAccount || !ledger}
-            compactOnMobile
-            onError={setError}
-            options={
+            onExcelError={setError}
+            excelOptions={
               ledger && originFilter !== 'todos'
                 ? [
                     {
@@ -662,7 +783,7 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
                   ]
                 : undefined
             }
-            onExport={async () => {
+            onExportExcel={async () => {
               if (!ledger) return;
               await exportLibroMayorXlsx(
                 {
@@ -674,12 +795,7 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
                 lang
               );
             }}
-          />
-
-          <ReportPrintActions
-            compactOnMobile
-            disabled={!selectedAccount || !ledger}
-            buildSource={() =>
+            buildPrintSource={() =>
               ledger
                 ? {
                     reportId: 'mayor',
@@ -702,14 +818,14 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
             disabled={verifying || !selectedAccount}
             aria-label={t.header.actualizar}
             title={t.iglesia.consultarServidor}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200/90 bg-white text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-40"
+            className="inline-flex h-[38px] w-[38px] sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200/90 bg-white text-slate-600 hover:bg-[#E5F5ED]/60 hover:text-[#006B52] transition-colors cursor-pointer shadow-[0_1px_2px_rgba(15,23,42,0.03)] disabled:opacity-40"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${verifying ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${verifying ? 'animate-spin text-[#009B70]' : ''}`} />
           </button>
         </div>
       </div>
 
-      {/* Compact balance metrics strip */}
+      {/* Balance metrics strip */}
       <div
         className={`grid grid-cols-2 ${
           summaryMetrics.length >= 6
@@ -717,27 +833,32 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
             : summaryMetrics.length === 5
               ? 'lg:grid-cols-5'
               : 'lg:grid-cols-4'
-        } rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 overflow-hidden`}
+        } rounded-2xl ck-surface divide-x divide-y lg:divide-y-0 divide-slate-200/75 overflow-hidden`}
       >
         {summaryMetrics.map((m) => (
-          <div key={m.label} className="px-3.5 py-2.5 flex flex-col justify-between">
-            <span className="text-[11px] font-medium text-slate-500">{m.label}</span>
-            <div className="mt-1 flex items-baseline justify-between gap-2">
+          <div
+            key={m.label}
+            className={`px-3.5 py-2.5 flex flex-col justify-between ${
+              m.highlight ? 'bg-[#E5F5ED]/45' : 'bg-white'
+            }`}
+          >
+            <span className="text-[11px] font-semibold text-slate-500 leading-tight">{m.label}</span>
+            <div className="mt-1 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-2">
               {m.primaryUsdOnly ? (
-                <span className="font-mono text-xs sm:text-sm font-semibold tabular-nums text-emerald-700">
+                <span className="text-[13.5px] sm:text-sm font-bold tabular-nums text-[#006B52]">
                   {m.usd !== null && m.usd !== undefined
                     ? `${formatAmount(m.usd, lang)} USD`
                     : t.common.noData}
                 </span>
               ) : (
                 <>
-                  <span className="font-mono text-xs sm:text-sm font-semibold tabular-nums text-slate-900">
+                  <span className="text-[13.5px] sm:text-sm font-bold tabular-nums text-slate-900">
                     {m.bs !== null && m.bs !== undefined
                       ? `${formatAmount(m.bs, lang)} Bs`
                       : t.common.noData}
                   </span>
                   {m.usd !== null && m.usd !== undefined && (
-                    <span className="font-mono text-[11px] tabular-nums text-emerald-700">
+                    <span className="text-[11px] font-semibold tabular-nums text-[#006B52]">
                       {formatAmount(m.usd, lang)} USD
                     </span>
                   )}
@@ -753,173 +874,267 @@ export const LibroMayorView: React.FC<LibroMayorViewProps> = ({
       {!selectedAccount ? (
         <EmptyStateBox title={t.mayor.emptySelectTitle} description={t.mayor.emptySelectDesc} />
       ) : (
-        <div className="space-y-2.5">
-          {/* Segmented Origin Filter + Record Count */}
-          <div className="no-print flex flex-wrap items-center justify-between gap-2">
-            <SegmentedControl<MovementOriginFilter>
-              value={originFilter}
-              onChange={setOriginFilter}
-              options={[
-                { value: 'movimientos', label: t.diario.movimientos },
-                { value: 'ajustes_tc', label: t.diario.ajustesTc },
-                { value: 'todos', label: t.diario.todos },
-              ]}
-            />
-
-            <div className="flex items-center gap-3 text-[11px] text-slate-500">
-              {visibleRows.length > 0 && <span>{t.asientoDetail.hintClickRow}</span>}
-              <span className="font-mono tabular-nums text-slate-400">
-                {!hasExcludedRows
-                  ? `${rows.length} ${t.diario.registros}`
-                  : `${visibleRows.length} / ${rows.length} ${t.diario.registros}`}
-              </span>
+        <div className="space-y-3">
+          {/* Segmented Origin Filter + Simplified Record Count */}
+          <div className="no-print flex items-center justify-between gap-2">
+            <div className="flex-1 min-w-0 sm:flex-none">
+              <SegmentedControl<MovementOriginFilter>
+                value={originFilter}
+                onChange={setOriginFilter}
+                fullWidth={isMobile}
+                options={[
+                  { value: 'movimientos', label: t.diario.movimientos },
+                  { value: 'ajustes_tc', label: t.diario.ajustesTc },
+                  { value: 'todos', label: t.diario.todos },
+                ]}
+              />
             </div>
+
+            <span className="text-xs font-medium tabular-nums text-slate-400 shrink-0">
+              {!hasExcludedRows ? `${rows.length}` : `${visibleRows.length}/${rows.length}`}
+            </span>
           </div>
 
-          <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
-            <div
-              ref={tableScrollRef}
-              className="ck-table-scroll overflow-auto overscroll-contain ledger-scroll max-h-[calc(100dvh-280px)]"
-            >
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                    {visibleCols.map((col, idx) => (
-                      <th
-                        key={col}
-                        className={`py-2 px-2.5 whitespace-nowrap ${
-                          NUMERIC_COLS.has(col) ? 'text-right' : 'text-left'
-                        } ${idx < visibleCols.length - 1 ? 'border-r border-slate-200/70' : ''}`}
-                      >
-                        {t.mayor.cols[col]}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {visibleRows.length === 0 ? (
-                    <tr>
-                      <td colSpan={visibleCols.length} className="py-10 px-4 text-center">
-                        <p className="text-xs font-semibold text-slate-700">{t.mayor.emptyRowsTitle}</p>
-                        <p className="mt-1 text-[11px] text-slate-500">{t.mayor.emptyRowsDesc}</p>
-                      </td>
-                    </tr>
-                  ) : (
-                    visibleRows.map((row, idx) => (
-                      <LedgerTableRow
-                        key={row.id ? `${row.id}-${idx}` : `m-${idx}`}
-                        row={row}
-                        visibleCols={visibleCols}
-                        lang={lang}
-                        onSelect={openAsientoModal}
-                      />
-                    ))
-                  )}
-                </tbody>
-                {rows.length > 0 && (
-                  <tfoot>
-                    {/* Single Primary Accounting Total Row */}
-                    <tr className="border-t-2 border-slate-200 bg-slate-50/95 font-semibold text-slate-900">
-                      {visibleCols.map((col, idx) => {
-                        let cellContent: React.ReactNode = '';
-                        if (idx === 0) {
-                          cellContent = (
-                            <div className="flex items-center gap-2">
-                              <span>{t.mayor.totalContable}</span>
-                              {hasExcludedRows && (
-                                <button
-                                  type="button"
-                                  onClick={() => setShowSubtotals((v) => !v)}
-                                  className="no-print inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100/70 transition-colors cursor-pointer"
-                                >
-                                  <span>
-                                    {showSubtotals
-                                      ? t.mayor.ocultarSubtotales
-                                      : t.mayor.verSubtotales}
-                                  </span>
-                                  {showSubtotals ? (
-                                    <ChevronUp className="h-3 w-3" />
-                                  ) : (
-                                    <ChevronDown className="h-3 w-3" />
-                                  )}
-                                </button>
-                              )}
+          {isMobile ? (
+            /* MOBILE VIEW (<768px): Compact ledger rows grouped by consecutive date */
+            <div className="space-y-2.5">
+              <div className="rounded-[18px] ck-surface overflow-hidden divide-y divide-slate-100">
+                {visibleRows.length === 0 ? (
+                  <div className="py-10 px-4 text-center">
+                    <p className="text-sm font-semibold text-slate-700">{t.mayor.emptyRowsTitle}</p>
+                    <p className="mt-1 text-xs text-slate-500">{t.mayor.emptyRowsDesc}</p>
+                  </div>
+                ) : (
+                  (() => {
+                    const showDateHeader = visibleCols.includes('fecha');
+                    return visibleRows.map((row, idx) => {
+                      const currentDate = formatDateDDMMYYYY(row.fecha);
+                      const prevDate = idx > 0 ? formatDateDDMMYYYY(visibleRows[idx - 1].fecha) : null;
+                      const startsDateGroup = showDateHeader && currentDate !== prevDate;
+                      return (
+                        <React.Fragment key={row.id ? `${row.id}-${idx}` : `mm-${idx}`}>
+                          {startsDateGroup && (
+                            <div className="bg-[#F3F6F5]/90 px-3 py-1 text-[11px] font-semibold tabular-nums text-slate-500 tracking-wide">
+                              {currentDate}
                             </div>
-                          );
-                        } else if (col === 'debeUsd') {
-                          cellContent = formatAmount(completeTotals.debeUsd, lang);
-                        } else if (col === 'haberUsd') {
-                          cellContent = formatAmount(completeTotals.haberUsd, lang);
-                        } else if (col === 'debeBs') {
-                          cellContent = formatAmount(completeTotals.debeBs, lang);
-                        } else if (col === 'haberBs') {
-                          cellContent = formatAmount(completeTotals.haberBs, lang);
-                        } else if (
-                          col === 'saldoUsd' &&
-                          ledger?.saldoFinalUsd !== null &&
-                          ledger?.saldoFinalUsd !== undefined
-                        ) {
-                          cellContent = formatAmount(ledger.saldoFinalUsd, lang);
-                        } else if (col === 'saldoBs') {
-                          const bookBs = ledger?.saldoContableBs ?? ledger?.saldoHistoricoBs;
-                          if (bookBs !== null && bookBs !== undefined) {
-                            cellContent = formatAmount(bookBs, lang);
-                          }
-                        } else if (col === 'saldoHoyBs') {
-                          const valBs = ledger?.saldoActualizadoBs ?? ledger?.saldoFinalBs;
-                          if (valBs !== null && valBs !== undefined) {
-                            cellContent = formatAmount(valBs, lang);
-                          }
-                        }
-                        return (
-                          <td
-                            key={`m-all-${col}`}
-                            className={`py-2.5 px-2.5 border-r last:border-r-0 border-slate-200/70 whitespace-nowrap ${
-                              NUMERIC_COLS.has(col) ? 'text-right font-mono tabular-nums' : 'text-left'
-                            }`}
-                          >
-                            {cellContent}
-                          </td>
-                        );
-                      })}
-                    </tr>
+                          )}
+                          <MobileLedgerCard
+                            row={row}
+                            visibleCols={visibleCols}
+                            lang={lang}
+                            debeLabel={t.resultados.debeLabel}
+                            haberLabel={t.resultados.haberLabel}
+                            saldoLabel={t.mayor.saldoFinal}
+                            hideDate={showDateHeader}
+                            onSelect={openAsientoModal}
+                          />
+                        </React.Fragment>
+                      );
+                    });
+                  })()
+                )}
+              </div>
 
-                    {/* Optional Secondary Filtered Subtotal Row (only shown when expanded & filters exclude rows) */}
-                    {hasExcludedRows && showSubtotals && (
-                      <tr className="border-t border-slate-200/80 bg-white text-slate-600">
+              {rows.length > 0 && (
+                <div className="rounded-[20px] ck-surface p-3.5 space-y-2.5 bg-gradient-to-b from-[#F5FAF7] to-white">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900">{t.mayor.totalContable}</span>
+                    {hasExcludedRows && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSubtotals((v) => !v)}
+                        className="inline-flex items-center gap-0.5 rounded-lg px-2 py-1 text-[11px] font-semibold text-[#006B52] bg-[#E5F5ED] cursor-pointer"
+                      >
+                        <span>
+                          {showSubtotals ? t.mayor.ocultarSubtotales : t.mayor.verSubtotales}
+                        </span>
+                        {showSubtotals ? (
+                          <ChevronUp className="h-3 w-3" />
+                        ) : (
+                          <ChevronDown className="h-3 w-3" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                    <div className="rounded-xl bg-white border border-slate-200/75 px-3 py-2">
+                      <p className="text-[10.5px] font-semibold text-slate-500">{t.mayor.cols.debeBs}</p>
+                      <p className="font-bold text-slate-900 mt-0.5">{formatAmount(completeTotals.debeBs, lang)}</p>
+                      <p className="text-[11px] font-semibold text-[#006B52]">
+                        {formatAmount(completeTotals.debeUsd, lang)} USD
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-white border border-slate-200/75 px-3 py-2">
+                      <p className="text-[10.5px] font-semibold text-slate-500">{t.mayor.cols.haberBs}</p>
+                      <p className="font-bold text-slate-900 mt-0.5">{formatAmount(completeTotals.haberBs, lang)}</p>
+                      <p className="text-[11px] font-semibold text-[#006B52]">
+                        {formatAmount(completeTotals.haberUsd, lang)} USD
+                      </p>
+                    </div>
+                  </div>
+
+                  {hasExcludedRows && showSubtotals && (
+                    <div className="pt-2 border-t border-slate-200/75 space-y-1.5 text-xs tabular-nums">
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {t.mayor.subtotalFiltrado} ({visibleRows.length})
+                      </p>
+                      <div className="grid grid-cols-2 gap-2 text-slate-700">
+                        <div>
+                          <span className="text-[10.5px] text-slate-500 block">{t.mayor.cols.debeBs}</span>
+                          <span className="font-semibold">{formatAmount(visibleTotals.debeBs, lang)} Bs</span>
+                        </div>
+                        <div>
+                          <span className="text-[10.5px] text-slate-500 block">{t.mayor.cols.haberBs}</span>
+                          <span className="font-semibold">{formatAmount(visibleTotals.haberBs, lang)} Bs</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            /* DESKTOP / TABLET VIEW (>=768px): Excel/Numbers-Style Ledger Table */
+            <div className="rounded-2xl ck-surface overflow-hidden">
+              <StickyTableContainer ref={tableScrollRef} fillViewport>
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-700">
+                      {visibleCols.map((col, idx) => (
+                        <th
+                          key={col}
+                          className={`py-2.5 px-2.5 whitespace-nowrap ${
+                            NUMERIC_COLS.has(col) ? 'text-right' : 'text-left'
+                          } ${idx < visibleCols.length - 1 ? 'border-r border-slate-200/80' : ''}`}
+                        >
+                          {t.mayor.cols[col]}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visibleRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={visibleCols.length} className="py-10 px-4 text-center">
+                          <p className="text-xs font-semibold text-slate-700">{t.mayor.emptyRowsTitle}</p>
+                          <p className="mt-1 text-[11px] text-slate-500">{t.mayor.emptyRowsDesc}</p>
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleRows.map((row, idx) => (
+                        <LedgerTableRow
+                          key={row.id ? `${row.id}-${idx}` : `m-${idx}`}
+                          row={row}
+                          visibleCols={visibleCols}
+                          lang={lang}
+                          onSelect={openAsientoModal}
+                        />
+                      ))
+                    )}
+                  </tbody>
+                  {rows.length > 0 && (
+                    <tfoot>
+                      <tr className="border-t-2 border-slate-300 bg-[#EFF4F2] font-bold text-slate-900">
                         {visibleCols.map((col, idx) => {
-                          let cellText = '';
+                          let cellContent: React.ReactNode = '';
                           if (idx === 0) {
-                            cellText = `${t.mayor.subtotalFiltrado} (${visibleRows.length})`;
+                            cellContent = (
+                              <div className="flex items-center gap-2">
+                                <span>{t.mayor.totalContable}</span>
+                                {hasExcludedRows && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowSubtotals((v) => !v)}
+                                    className="no-print inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-[#006B52] hover:bg-[#E5F5ED] transition-colors cursor-pointer"
+                                  >
+                                    <span>
+                                      {showSubtotals
+                                        ? t.mayor.ocultarSubtotales
+                                        : t.mayor.verSubtotales}
+                                    </span>
+                                    {showSubtotals ? (
+                                      <ChevronUp className="h-3 w-3" />
+                                    ) : (
+                                      <ChevronDown className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                            );
                           } else if (col === 'debeUsd') {
-                            cellText = formatAmount(visibleTotals.debeUsd, lang);
+                            cellContent = formatAmount(completeTotals.debeUsd, lang);
                           } else if (col === 'haberUsd') {
-                            cellText = formatAmount(visibleTotals.haberUsd, lang);
+                            cellContent = formatAmount(completeTotals.haberUsd, lang);
                           } else if (col === 'debeBs') {
-                            cellText = formatAmount(visibleTotals.debeBs, lang);
+                            cellContent = formatAmount(completeTotals.debeBs, lang);
                           } else if (col === 'haberBs') {
-                            cellText = formatAmount(visibleTotals.haberBs, lang);
+                            cellContent = formatAmount(completeTotals.haberBs, lang);
+                          } else if (
+                            col === 'saldoUsd' &&
+                            ledger?.saldoFinalUsd !== null &&
+                            ledger?.saldoFinalUsd !== undefined
+                          ) {
+                            cellContent = formatAmount(ledger.saldoFinalUsd, lang);
+                          } else if (col === 'saldoBs') {
+                            const bookBs = ledger?.saldoContableBs ?? ledger?.saldoHistoricoBs;
+                            if (bookBs !== null && bookBs !== undefined) {
+                              cellContent = formatAmount(bookBs, lang);
+                            }
+                          } else if (col === 'saldoHoyBs') {
+                            const valBs = ledger?.saldoActualizadoBs ?? ledger?.saldoFinalBs;
+                            if (valBs !== null && valBs !== undefined) {
+                              cellContent = formatAmount(valBs, lang);
+                            }
                           }
                           return (
                             <td
-                              key={`m-vis-${col}`}
-                              className={`py-2 px-2.5 border-r last:border-r-0 border-slate-200/60 whitespace-nowrap ${
-                                NUMERIC_COLS.has(col)
-                                  ? 'text-right font-mono tabular-nums font-medium'
-                                  : 'text-left text-[11px] font-medium text-slate-500'
-                              }`}
+                              key={`m-all-${col}`}
+                              className={`py-2.5 px-2.5 border-r last:border-r-0 border-slate-200/80 whitespace-nowrap ${
+                                NUMERIC_COLS.has(col) ? 'text-right tabular-nums' : 'text-left'
+                              } ${col === 'saldoUsd' || col === 'debeUsd' || col === 'haberUsd' ? 'text-[#006B52]' : ''}`}
                             >
-                              {cellText}
+                              {cellContent}
                             </td>
                           );
                         })}
                       </tr>
-                    )}
-                  </tfoot>
-                )}
-              </table>
+
+                      {hasExcludedRows && showSubtotals && (
+                        <tr className="border-t border-slate-200 bg-white text-slate-600">
+                          {visibleCols.map((col, idx) => {
+                            let cellText = '';
+                            if (idx === 0) {
+                              cellText = `${t.mayor.subtotalFiltrado} (${visibleRows.length})`;
+                            } else if (col === 'debeUsd') {
+                              cellText = formatAmount(visibleTotals.debeUsd, lang);
+                            } else if (col === 'haberUsd') {
+                              cellText = formatAmount(visibleTotals.haberUsd, lang);
+                            } else if (col === 'debeBs') {
+                              cellText = formatAmount(visibleTotals.debeBs, lang);
+                            } else if (col === 'haberBs') {
+                              cellText = formatAmount(visibleTotals.haberBs, lang);
+                            }
+                            return (
+                              <td
+                                key={`m-vis-${col}`}
+                                className={`py-2 px-2.5 border-r last:border-r-0 border-slate-200/60 whitespace-nowrap ${
+                                  NUMERIC_COLS.has(col)
+                                    ? 'text-right tabular-nums font-semibold'
+                                    : 'text-left text-[11px] font-semibold text-slate-500'
+                                }`}
+                              >
+                                {cellText}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      )}
+                    </tfoot>
+                  )}
+                </table>
+              </StickyTableContainer>
             </div>
-          </div>
+          )}
         </div>
       )}
 

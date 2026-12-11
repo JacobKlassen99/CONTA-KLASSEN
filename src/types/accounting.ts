@@ -997,6 +997,8 @@ export interface BackupValidateResult {
   actual: {
     movimientos?: number;
     gestiones?: number;
+    cuentas?: number;
+    asientos?: number;
     [key: string]: unknown;
   };
   revisionActual: string | number;

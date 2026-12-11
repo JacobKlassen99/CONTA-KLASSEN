@@ -1,9 +1,15 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { AppShell } from './components/AppShell';
+import { AppShell, type MobileSubBackConfig } from './components/AppShell';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { InitialSyncScreen } from './components/InitialSyncScreen';
 import { PinLoginScreen, type BackendHealthState } from './components/PinLoginScreen';
 import { TcUpdateModal } from './components/TcUpdateModal';
 import { I18nProvider, useI18n } from './i18n/I18nContext';
+import {
+  clearSettingsCache,
+  markTcStatusRefreshed,
+  preloadSettingsFromLocalDb,
+} from './local/settingsCache';
 import {
   getVaultStatus,
   initializeVaultForOnlineLogin,
@@ -43,6 +49,7 @@ import type {
 } from './types/accounting';
 import type { PersistedDiarioViewState } from './utils/diarioFilters';
 import { ALL_GESTIONES_ID, isAllGestiones, todayIsoDate } from './utils/format';
+import { AjustesView } from './views/AjustesView';
 import { BalanceGeneralView } from './views/BalanceGeneralView';
 import { EstadoResultadosView } from './views/EstadoResultadosView';
 import { InicioView } from './views/InicioView';
@@ -50,7 +57,6 @@ import { LibroDiarioView } from './views/LibroDiarioView';
 import { LibroMayorView } from './views/LibroMayorView';
 import { MasView } from './views/MasView';
 
-const AjustesView = lazy(() => import('./views/AjustesView').then((m) => ({ default: m.AjustesView })));
 const ConciliacionView = lazy(() => import('./views/ConciliacionView').then((m) => ({ default: m.ConciliacionView })));
 const IglesiaView = lazy(() => import('./views/IglesiaView').then((m) => ({ default: m.IglesiaView })));
 const PlanCuentasView = lazy(() => import('./views/PlanCuentasView').then((m) => ({ default: m.PlanCuentasView })));
@@ -80,6 +86,7 @@ const ContaKlassenApp: React.FC = () => {
 
   const [activeRoute, setActiveRoute] = useState<NavRoute>('inicio');
   const [routeHistory, setRouteHistory] = useState<NavRoute[]>([]);
+  const [mobileSubBack, setMobileSubBack] = useState<MobileSubBackConfig | null>(null);
   const [selectedLedgerAccount, setSelectedLedgerAccount] = useState('');
   const [diarioFilterState, setDiarioFilterState] = useState<PersistedDiarioViewState>({
     desde: '',
@@ -160,11 +167,20 @@ const ContaKlassenApp: React.FC = () => {
     });
   }, [activeRoute, restoreScrollForRoute]);
 
+  // Ensure any sub-view contextual back override clears when leaving that route
+  useEffect(() => {
+    if (activeRoute !== 'ajustes') {
+      setMobileSubBack(null);
+    }
+  }, [activeRoute]);
+
   const resetMemoryState = useCallback(() => {
     tcFallbackFetchedRef.current = false;
     startupGenerateDoneRef.current = false;
     lastAutoDayRef.current = todayIsoDate();
     scrollByRouteRef.current = {};
+    clearSettingsCache();
+    setMobileSubBack(null);
     setRouteHistory([]);
     setShowTcModal(false);
     setSummary(null);
@@ -225,6 +241,7 @@ const ContaKlassenApp: React.FC = () => {
     const [localSummaryRes, localPendientes] = await Promise.all([
       computeResumenInicioLocal(candidateActive),
       readPendientesLocal(),
+      preloadSettingsFromLocalDb(),
     ]);
 
     setGestiones(localGestiones);
@@ -244,6 +261,7 @@ const ContaKlassenApp: React.FC = () => {
       tcFallbackFetchedRef.current = true;
       void fetchTcStatus().then((res) => {
         if (res.ok && res.data) {
+          markTcStatusRefreshed();
           if (res.data.valor !== null) setTc(res.data);
           if (res.data.modo) setTcMode(res.data.modo);
         }
@@ -346,7 +364,11 @@ const ContaKlassenApp: React.FC = () => {
       startupGenerateDoneRef.current = true;
       lastAutoDayRef.current = todayIsoDate();
       void runRecurrentesGenerate({ trigger: 'session_start' });
-      void fetchTcStatus().catch(() => {});
+      void fetchTcStatus()
+        .then((res) => {
+          if (res.ok) markTcStatusRefreshed();
+        })
+        .catch(() => {});
     }
 
     const handleOnline = () => {
@@ -620,6 +642,7 @@ const ContaKlassenApp: React.FC = () => {
       activeRoute={activeRoute}
       canGoBack={routeHistory.length > 0}
       onGoBack={handleGoBack}
+      mobileSubBack={mobileSubBack}
       onNavigate={handleNavigate}
       gestiones={gestiones}
       selectedGestion={selectedGestion}
@@ -692,6 +715,21 @@ const ContaKlassenApp: React.FC = () => {
         />
       )}
 
+      {activeRoute === 'ajustes' && (
+        <AjustesView
+          gestiones={gestiones}
+          selectedGestion={activeGestion}
+          onSelectGestion={(g) => void handleSelectActiveGestion(g)}
+          onGestionLifecycleComplete={handleGestionLifecycleComplete}
+          tc={tc}
+          tcMode={tcMode}
+          onOpenTcModal={() => setShowTcModal(true)}
+          onLogout={() => void handleLogout()}
+          appVersion={health.version}
+          onMobileSubBackChange={setMobileSubBack}
+        />
+      )}
+
       <Suspense
         fallback={
           <div className="flex items-center justify-center py-16">
@@ -747,20 +785,6 @@ const ContaKlassenApp: React.FC = () => {
             onNavigate={handleNavigate}
           />
         )}
-
-        {activeRoute === 'ajustes' && (
-          <AjustesView
-            gestiones={gestiones}
-            selectedGestion={activeGestion}
-            onSelectGestion={(g) => void handleSelectActiveGestion(g)}
-            onGestionLifecycleComplete={handleGestionLifecycleComplete}
-            tc={tc}
-            tcMode={tcMode}
-            onOpenTcModal={() => setShowTcModal(true)}
-            onLogout={() => void handleLogout()}
-            appVersion={health.version}
-          />
-        )}
       </Suspense>
 
       {showTcModal && (
@@ -775,10 +799,26 @@ const ContaKlassenApp: React.FC = () => {
   );
 };
 
+const LocalizedRootBoundary: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { t } = useI18n();
+  return (
+    <ErrorBoundary
+      title={t.common.renderErrorTitle}
+      description={t.common.renderErrorDesc}
+      retryLabel={t.common.retry}
+      backLabel={t.common.back}
+    >
+      {children}
+    </ErrorBoundary>
+  );
+};
+
 export default function App() {
   return (
     <I18nProvider>
-      <ContaKlassenApp />
+      <LocalizedRootBoundary>
+        <ContaKlassenApp />
+      </LocalizedRootBoundary>
     </I18nProvider>
   );
 }

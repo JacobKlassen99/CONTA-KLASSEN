@@ -1,14 +1,44 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Download, Laptop, Share, Smartphone } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Laptop,
+  MonitorDown,
+  MoreVertical,
+  PlusSquare,
+  Share,
+  Smartphone,
+  type LucideIcon,
+} from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useI18n } from '../i18n/I18nContext';
-import { SettingsIconTile } from './ui/AppleUI';
+import { BrandLogo } from './BrandLogo';
+import { AdaptiveModal, LiquidGlassIcon, type LiquidGlassTone } from './ui/AppleUI';
 
 interface PWAInstallButtonProps {
   variant?: 'sidebar' | 'settings';
 }
 
-function detectPlatform(): 'ios' | 'android' | 'desktop' {
+type DevicePlatform = 'ios' | 'android' | 'desktop';
+
+interface VisualStep {
+  icon: LucideIcon;
+  tone: LiquidGlassTone;
+  text: string;
+}
+
+interface DeviceGuide {
+  id: DevicePlatform;
+  title: string;
+  deviceIcon: LucideIcon;
+  deviceTone: LiquidGlassTone;
+  steps: VisualStep[];
+}
+
+function detectPlatform(): DevicePlatform {
   if (typeof navigator === 'undefined') return 'desktop';
   const ua = navigator.userAgent || '';
   if (/iPad|iPhone|iPod/i.test(ua)) return 'ios';
@@ -20,88 +50,150 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 's
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const { t } = useI18n();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
-  const platform = useMemo(() => (isIOS ? 'ios' : detectPlatform()), [isIOS]);
+  const [showOtherDevices, setShowOtherDevices] = useState(false);
+  const platform = useMemo<DevicePlatform>(() => (isIOS ? 'ios' : detectPlatform()), [isIOS]);
 
-  if (variant === 'settings') {
-    const guides: Array<{
-      id: 'ios' | 'android' | 'desktop';
-      title: string;
-      steps: string;
-      icon: React.ComponentType<{ className?: string }>;
-      tone: 'blue' | 'emerald' | 'slate';
-    }> = [
+  const guides = useMemo<DeviceGuide[]>(
+    () => [
       {
         id: 'ios',
         title: t.ajustes.installIphoneTitle,
-        steps: t.ajustes.installIphoneSteps,
-        icon: Share,
-        tone: 'blue',
+        deviceIcon: Share,
+        deviceTone: 'blue',
+        steps: [
+          { icon: Share, tone: 'blue', text: t.pwa.pasoCompartir },
+          { icon: PlusSquare, tone: 'emerald', text: t.pwa.pasoAgregarInicio },
+        ],
       },
       {
         id: 'android',
         title: t.ajustes.installAndroidTitle,
-        steps: t.ajustes.installAndroidSteps,
-        icon: Smartphone,
-        tone: 'emerald',
+        deviceIcon: Smartphone,
+        deviceTone: 'emerald',
+        steps: [
+          { icon: MoreVertical, tone: 'slate', text: t.pwa.pasoMenuChrome },
+          { icon: Download, tone: 'emerald', text: t.pwa.pasoInstalarApp },
+        ],
       },
       {
         id: 'desktop',
         title: t.ajustes.installDesktopTitle,
-        steps: t.ajustes.installDesktopSteps,
-        icon: Laptop,
-        tone: 'slate',
+        deviceIcon: Laptop,
+        deviceTone: 'indigo',
+        steps: [
+          { icon: MonitorDown, tone: 'blue', text: t.pwa.pasoBarraDir },
+          { icon: Check, tone: 'emerald', text: t.pwa.pasoConfirmarDesktop },
+        ],
       },
-    ];
+    ],
+    [t]
+  );
 
-    // Put the user's detected device first
-    const orderedGuides = [...guides].sort((a, b) =>
-      a.id === platform ? -1 : b.id === platform ? 1 : 0
-    );
+  if (variant === 'settings') {
+    const currentGuide = guides.find((g) => g.id === platform) || guides[0];
+    const otherGuides = guides.filter((g) => g.id !== currentGuide.id);
 
     return (
       <div className="space-y-4">
-        {isInstalled ? (
-          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3.5 flex items-center gap-3 text-xs text-emerald-900">
-            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
-            <span className="font-semibold">{t.ajustes.instalada}</span>
+        {/* Brand Identity + Verified Installed Status (ONLY when isInstalled === true) */}
+        <div className="rounded-[20px] ck-surface p-4 sm:p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <BrandLogo size="lg" />
+              <div className="min-w-0">
+                <p className="text-[17px] font-bold tracking-tight text-slate-900 truncate">
+                  CONTA KLASSEN
+                </p>
+                <p className="text-[13px] text-slate-500">
+                  {currentGuide.title} · {t.pwa.dispositivoActual}
+                </p>
+              </div>
+            </div>
+
+            {isInstalled && (
+              <span
+                data-ck-pwa-installed="true"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#009B70]/25 bg-[#E5F5ED] px-3 py-1 text-[12.5px] font-semibold text-[#006B52] shrink-0"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 text-[#009B70]" />
+                <span>{t.pwa.estadoInstaladaBadge}</span>
+              </span>
+            )}
           </div>
-        ) : isInstallable ? (
-          <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/40 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <p className="text-xs text-slate-700">{t.ajustes.instalacionDesc}</p>
+
+          {!isInstalled && isInstallable && (
             <button
               type="button"
               onClick={install}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-[14px] bg-[#009B70] hover:bg-[#006B52] active:scale-[0.99] px-4 py-3 min-h-[46px] text-[15px] font-semibold text-white shadow-xs transition-all cursor-pointer"
             >
-              <Download className="h-4 w-4 shrink-0" />
+              <Download className="h-4.5 w-4.5 shrink-0" />
               <span>{t.pwa.install}</span>
             </button>
-          </div>
-        ) : null}
+          )}
+        </div>
 
+        {/* Detected Current Device Visual Steps ONLY */}
         <div className="space-y-2">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-1">
-            {t.ajustes.installDeviceTitle}
+          <p className="text-[12px] font-semibold uppercase tracking-wider text-slate-500 px-1">
+            {currentGuide.title}
           </p>
-          <div className="rounded-2xl border border-slate-200/85 bg-white divide-y divide-slate-100 overflow-hidden">
-            {orderedGuides.map((g) => {
-              const isCurrent = g.id === platform;
-              return (
-                <div
-                  key={g.id}
-                  className={`px-4 py-3.5 flex items-start gap-3 ${
-                    isCurrent ? 'bg-emerald-50/25' : 'bg-white'
-                  }`}
-                >
-                  <SettingsIconTile icon={g.icon} tone={g.tone} />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-slate-900">{g.title}</p>
-                    <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">{g.steps}</p>
+          <div className="rounded-[20px] ck-surface divide-y divide-slate-100 overflow-hidden">
+            {currentGuide.steps.map((step, idx) => (
+              <div
+                key={idx}
+                className="px-4 py-3.5 flex items-center gap-3.5 bg-white"
+              >
+                <LiquidGlassIcon icon={step.icon} tone={step.tone} size="md" />
+                <span className="text-[14.5px] font-medium text-slate-800 leading-snug">
+                  {step.text}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Collapsible Other Devices Section */}
+        <div className="rounded-[20px] ck-surface overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowOtherDevices((v) => !v)}
+            aria-expanded={showOtherDevices}
+            className="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 text-left bg-white hover:bg-slate-50 active:bg-slate-100/80 transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <LiquidGlassIcon icon={Smartphone} tone="slate" size="sm" />
+              <span className="text-[14.5px] font-semibold text-slate-800 truncate">
+                {t.pwa.otrosDispositivos}
+              </span>
+            </span>
+            {showOtherDevices ? (
+              <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {showOtherDevices && (
+            <div className="border-t border-slate-100 divide-y divide-slate-100 bg-[#FAFCFB]">
+              {otherGuides.map((g) => (
+                <div key={g.id} className="px-4 py-3.5 space-y-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <LiquidGlassIcon icon={g.deviceIcon} tone={g.deviceTone} size="xs" />
+                    <span className="text-[13.5px] font-semibold text-slate-900">{g.title}</span>
+                  </div>
+                  <div className="space-y-2 pl-1">
+                    {g.steps.map((step, sIdx) => (
+                      <div key={sIdx} className="flex items-center gap-2.5 text-[13.5px] text-slate-600">
+                        <LiquidGlassIcon icon={step.icon} tone={step.tone} size="xs" />
+                        <span>{step.text}</span>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -115,9 +207,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 's
       <button
         type="button"
         onClick={install}
-        className="w-full flex items-center gap-2.5 rounded-[9px] border border-emerald-200/90 bg-emerald-50/75 px-2.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100/80 transition-colors whitespace-nowrap cursor-pointer"
+        className="w-full flex items-center gap-2.5 rounded-[11px] border border-[#009B70]/25 bg-[#E5F5ED]/75 px-2.5 py-2 text-[12.5px] font-semibold text-[#006B52] hover:bg-[#E5F5ED] transition-colors whitespace-nowrap cursor-pointer"
       >
-        <Download className="h-4 w-4 shrink-0 text-emerald-600" />
+        <LiquidGlassIcon icon={Download} tone="emerald" size="xs" />
         <span>{t.pwa.install}</span>
       </button>
     );
@@ -129,30 +221,39 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 's
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="w-full flex items-center gap-2.5 rounded-[9px] border border-slate-200/80 bg-white/80 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+          className="w-full flex items-center gap-2.5 rounded-[11px] border border-slate-200/80 bg-white/90 px-2.5 py-2 text-[12.5px] font-semibold text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
         >
-          <Share className="h-4 w-4 shrink-0 text-emerald-600" />
+          <LiquidGlassIcon icon={Share} tone="blue" size="xs" />
           <span>{t.pwa.installIos}</span>
         </button>
 
-        {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4">
-            <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
-              <h3 className="text-base font-semibold text-slate-900">{t.pwa.iosTitle}</h3>
-              <div className="mt-3 space-y-2 text-sm text-slate-600">
-                <p>{t.pwa.iosStep1}</p>
-                <p>{t.pwa.iosStep2}</p>
+        <AdaptiveModal
+          open={showIOSGuide}
+          onClose={() => setShowIOSGuide(false)}
+          title={t.pwa.iosTitle}
+          headerIcon={<LiquidGlassIcon icon={Share} tone="blue" size="md" />}
+          maxWidthClass="max-w-sm"
+        >
+          <div className="space-y-4">
+            <div className="rounded-[16px] border border-slate-200/80 bg-white divide-y divide-slate-100 overflow-hidden">
+              <div className="px-3.5 py-3 flex items-center gap-3">
+                <LiquidGlassIcon icon={Share} tone="blue" size="sm" />
+                <span className="text-[14px] text-slate-800 font-medium">{t.pwa.pasoCompartir}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-700 transition-colors cursor-pointer"
-              >
-                {t.pwa.close}
-              </button>
+              <div className="px-3.5 py-3 flex items-center gap-3">
+                <LiquidGlassIcon icon={PlusSquare} tone="emerald" size="sm" />
+                <span className="text-[14px] text-slate-800 font-medium">{t.pwa.pasoAgregarInicio}</span>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => setShowIOSGuide(false)}
+              className="w-full rounded-[14px] bg-[#009B70] hover:bg-[#006B52] px-4 py-3 min-h-[44px] text-[14.5px] font-semibold text-white transition-colors cursor-pointer"
+            >
+              {t.pwa.close}
+            </button>
           </div>
-        )}
+        </AdaptiveModal>
       </>
     );
   }

@@ -371,10 +371,20 @@ async function startServer() {
       try {
         parsed = JSON.parse(rawText) as Record<string, unknown>;
       } catch {
-        res.status(502).json({
+        const isHtml = /^\s*</.test(rawText);
+        const isGatewayTimeout = upstreamResponse.status === 504 || upstreamResponse.status === 408;
+        res.status(isGatewayTimeout ? 504 : 502).json({
           ok: false,
-          error: 'El backend de Google Apps Script devolvió una respuesta que no es JSON válido.',
-          code: 'INVALID_UPSTREAM_RESPONSE',
+          error: isGatewayTimeout
+            ? 'El backend de Google Apps Script tardó demasiado en responder. Intente nuevamente.'
+            : isHtml
+              ? 'El servidor de Google Apps Script devolvió una página temporal en lugar de datos JSON. Intente nuevamente.'
+              : 'El backend de Google Apps Script devolvió una respuesta que no es JSON válido.',
+          code: isGatewayTimeout
+            ? 'UPSTREAM_TIMEOUT'
+            : isHtml
+              ? 'UPSTREAM_HTML_ERROR'
+              : 'INVALID_UPSTREAM_RESPONSE',
           version: null,
         });
         return;

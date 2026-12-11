@@ -280,7 +280,40 @@ const DEDUPLICATED_READ_ACTIONS = new Set<BackendAction>([
   'cuentas.list',
   'cuentas.get',
   'config.get',
+  'backup.export',
+  'backup.list',
 ]);
+
+// Strictly read-only idempotent backup queries that are safe to auto-retry once or twice
+// on transient proxy/gateway/cold-start failures. NEVER include backup.restore, backup.create,
+// or any mutating accounting operation here.
+const RETRYABLE_READ_ONLY_ACTIONS = new Set<BackendAction>(['backup.export', 'backup.list']);
+const TRANSIENT_RETRY_CODES = new Set<string>([
+  'INVALID_PROXY_RESPONSE',
+  'INVALID_UPSTREAM_RESPONSE',
+  'UPSTREAM_HTML_ERROR',
+  'UPSTREAM_TIMEOUT',
+  'UPSTREAM_UNREACHABLE',
+  'NETWORK_ERROR',
+]);
+
+function waitWithSignal(ms: number, signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') {
@@ -302,7 +335,13 @@ const inFlightReadRequests = new Map<string, Promise<BackendResponse<unknown>>>(
 export async function callBackend<T = unknown>(
   action: BackendAction,
   payload: Record<string, unknown> = {},
-  options?: { signal?: AbortSignal; tokenOverride?: string | null; timeoutMs?: number }
+  options?: {
+    signal?: AbortSignal;
+    tokenOverride?: string | null;
+    timeoutMs?: number;
+    maxRetries?: number;
+    onRetry?: (attempt: number, maxRetries: number) => void;
+  }
 ): Promise<BackendResponse<T>> {
   const tokenToUse = options?.tokenOverride !== undefined ? options.tokenOverride : memoryToken;
   const canDeduplicate = !options?.signal && DEDUPLICATED_READ_ACTIONS.has(action);
@@ -317,7 +356,11 @@ export async function callBackend<T = unknown>(
     }
   }
 
-  const executeCall = async (): Promise<BackendResponse<T>> => {
+  const allowedRetries = RETRYABLE_READ_ONLY_ACTIONS.has(action)
+    ? Math.max(0, Math.min(2, options?.maxRetries ?? 2))
+    : 0;
+
+  const executeSingleAttempt = async (): Promise<BackendResponse<T>> => {
     const timeoutMs =
       typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
         ? options.timeoutMs
@@ -429,6 +472,36 @@ export async function callBackend<T = unknown>(
         options.signal.removeEventListener('abort', onExternalAbort);
       }
     }
+  };
+
+  const executeCall = async (): Promise<BackendResponse<T>> => {
+    let lastResult = await executeSingleAttempt();
+    if (lastResult.ok || allowedRetries <= 0) {
+      return lastResult;
+    }
+
+    const backoffMs = [1200, 2200];
+    for (let attempt = 1; attempt <= allowedRetries; attempt++) {
+      const code = (lastResult.code || '').toUpperCase();
+      const isTransient = TRANSIENT_RETRY_CODES.has(code);
+      if (!isTransient || options?.signal?.aborted) {
+        break;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        break;
+      }
+      options?.onRetry?.(attempt, allowedRetries);
+      const continued = await waitWithSignal(backoffMs[attempt - 1] ?? 2000, options?.signal);
+      if (!continued) {
+        break;
+      }
+      lastResult = await executeSingleAttempt();
+      if (lastResult.ok) {
+        return lastResult;
+      }
+    }
+
+    return lastResult;
   };
 
   if (!canDeduplicate) {
@@ -742,15 +815,16 @@ export const backendService = {
     callBackend<Record<string, unknown>>('conciliacion.reopen', payload),
 
   // Copias de seguridad y restauración
-  backupExport: () => callBackend<BackupExportPayload>('backup.export'),
+  backupExport: (options?: { onRetry?: (attempt: number, maxRetries: number) => void }) =>
+    callBackend<BackupExportPayload>('backup.export', {}, { maxRetries: 2, onRetry: options?.onRetry }),
 
   backupCreate: () => callBackend<BackupDriveItem>('backup.create'),
 
-  backupList: () =>
+  backupList: (options?: { onRetry?: (attempt: number, maxRetries: number) => void }) =>
     callBackend<
       | BackupDriveItem[]
       | { copias?: BackupDriveItem[]; backups?: BackupDriveItem[]; items?: BackupDriveItem[] }
-    >('backup.list'),
+    >('backup.list', {}, { maxRetries: 1, onRetry: options?.onRetry }),
 
   backupValidate: (payload: { archivo: BackupExportPayload }) =>
     callBackend<BackupValidateResult>('backup.validate', payload),

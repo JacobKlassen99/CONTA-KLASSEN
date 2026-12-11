@@ -26,7 +26,8 @@ import {
   type ProgramadoSavedInfo,
 } from '../components/RecurrentesModals';
 import { EmptyStateBox, ErrorStateBox } from '../components/StateFeedback';
-import { SegmentedControl, StickyTableContainer } from '../components/ui/AppleUI';
+import { AdaptiveModal, SegmentedControl, StickyTableContainer } from '../components/ui/AppleUI';
+import { useViewport } from '../hooks/useViewport';
 import { useI18n } from '../i18n/I18nContext';
 import {
   buildDraftFromPlantilla,
@@ -73,6 +74,7 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
   defaultTc,
 }) => {
   const { t, lang } = useI18n();
+  const { isMobile } = useViewport();
   const localVersion = useLocalDataVersion();
 
   const [online, setOnline] = useState<boolean>(() => getSyncStatusSnapshot().online);
@@ -186,6 +188,14 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
   const tipoLabel = (raw?: string) => {
     const k = normalizeAsientoTipo(raw, 'MANUAL') as AsientoTipo;
     return t.recurrentes.tipos[k] || k;
+  };
+
+  const tipoBadgeClass = (raw?: string) => {
+    const k = normalizeAsientoTipo(raw, 'MANUAL') as AsientoTipo;
+    if (k === 'INGRESO') return 'bg-[#E5F5ED] text-[#006B52]';
+    if (k === 'GASTO') return 'bg-[#FDECEC] text-[#B83232]';
+    if (k === 'TRASPASO') return 'bg-[#EDF4FC] text-[#1B5EA8]';
+    return 'bg-[#EEEDF7] text-[#4E4C8A]';
   };
 
   const freqLabel = (rec: RecurrenteScheduleItem) =>
@@ -365,18 +375,15 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
 
   return (
     <div className="max-w-5xl space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
-            {t.recurrentes.title}
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">{t.recurrentes.subtitle}</p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+          {t.recurrentes.title}
+        </h1>
       </div>
 
       {!online && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
-          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+          <AlertTriangle className="h-4 w-4 text-[#E89B19] shrink-0 mt-0.5" />
           <span>{t.recurrentes.offlineReadOnlyHint}</span>
         </div>
       )}
@@ -386,9 +393,9 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
       {actionNotice && (
         <div
           role="status"
-          className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900 flex items-center gap-2"
+          className="rounded-xl border border-[#009B70]/25 bg-[#E5F5ED] px-3.5 py-2.5 text-xs font-medium text-[#006B52] flex items-center gap-2"
         >
-          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+          <CheckCircle2 className="h-4 w-4 text-[#009B70] shrink-0" />
           <span>{actionNotice}</span>
         </div>
       )}
@@ -398,15 +405,17 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
           role="alert"
           className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2"
         >
-          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+          <AlertTriangle className="h-4 w-4 text-[#E89B19] shrink-0 mt-0.5" />
           <span>{actionWarning}</span>
         </div>
       )}
 
-      {/* 3-Tab Navigation (Apple Segmented Control) */}
+      {/* 3-Tab Navigation (Apple Segmented Control - Violet Module Accent) */}
       <div className="no-print">
         <SegmentedControl<RecurrentesTab>
           value={activeTab}
+          accent="violet"
+          fullWidth={isMobile}
           onChange={(nextTab) => {
             setActionError(null);
             setActiveTab(nextTab);
@@ -424,46 +433,46 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
        * ==================================================================== */}
       {activeTab === 'plantillas' && (
         <section className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
-              <div className="relative flex-1 max-w-xs">
-                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={tplSearch}
-                  onChange={(e) => setTplSearch(e.target.value)}
-                  placeholder={t.recurrentes.buscarPlantilla}
-                  className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-3 py-1.5 min-h-[36px] text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="relative flex-1 sm:max-w-xs">
+              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={tplSearch}
+                onChange={(e) => setTplSearch(e.target.value)}
+                placeholder={t.recurrentes.buscarPlantilla}
+                className="w-full rounded-xl border border-slate-200/90 bg-white pl-9 pr-3 py-2 min-h-[42px] sm:min-h-[36px] text-[13px] sm:text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#6462A6] focus:outline-none shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+              />
+            </div>
 
+            <div className="flex items-center justify-between sm:justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setTplOnlyFavorites((v) => !v)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 min-h-[36px] text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold transition-colors cursor-pointer ${
                   tplOnlyFavorites
-                    ? 'border-amber-300 bg-amber-50 text-amber-800'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    ? 'border-[#E89B19]/45 bg-[#FFF9EE] text-[#B26E06]'
+                    : 'border-slate-200/90 bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
                 <Star
                   className={`h-3.5 w-3.5 ${
-                    tplOnlyFavorites ? 'text-amber-500 fill-amber-400' : 'text-slate-400'
+                    tplOnlyFavorites ? 'text-[#E89B19] fill-[#E89B19]' : 'text-slate-400'
                   }`}
                 />
                 <span>{tplOnlyFavorites ? t.recurrentes.soloFavoritas : t.recurrentes.todas}</span>
               </button>
-            </div>
 
-            <button
-              type="button"
-              disabled={!online || busyKey !== null}
-              onClick={() => setEditingTemplate(null)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 min-h-[36px] text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{t.recurrentes.nuevaPlantilla}</span>
-            </button>
+              <button
+                type="button"
+                disabled={!online || busyKey !== null}
+                onClick={() => setEditingTemplate(null)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#6462A6] px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-white hover:bg-[#4E4C8A] disabled:opacity-50 cursor-pointer shadow-[0_2px_6px_rgba(100,98,166,0.26)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t.recurrentes.nuevaPlantilla}</span>
+              </button>
+            </div>
           </div>
 
           {loadedOnce && filteredPlantillas.length === 0 ? (
@@ -478,7 +487,7 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
                 return (
                   <div
                     key={tpl.id}
-                    className="rounded-xl border border-slate-200 bg-white p-3.5 flex flex-col justify-between gap-3 hover:border-slate-300 transition-colors"
+                    className="ck-surface p-3.5 flex flex-col justify-between gap-3 hover:border-[#6462A6]/40 transition-colors"
                   >
                     <div className="space-y-1.5">
                       <div className="flex items-start justify-between gap-2">
@@ -493,32 +502,36 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
                                   ? t.recurrentes.quitarFavorita
                                   : t.recurrentes.marcarFavorita
                               }
-                              className="p-0.5 rounded text-slate-400 hover:text-amber-500 disabled:opacity-50 cursor-pointer shrink-0"
+                              className="p-1 -ml-1 rounded-lg text-slate-400 hover:text-[#E89B19] disabled:opacity-50 cursor-pointer shrink-0"
                             >
                               <Star
                                 className={`h-4 w-4 ${
                                   tpl.favorito
-                                    ? 'text-amber-500 fill-amber-400'
+                                    ? 'text-[#E89B19] fill-[#E89B19]'
                                     : 'text-slate-300'
                                 }`}
                               />
                             </button>
-                            <h3 className="text-xs sm:text-[13px] font-semibold text-slate-900 truncate">
+                            <h3 className="text-[13px] font-semibold text-slate-900 truncate">
                               {tpl.nombre}
                             </h3>
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                            <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-semibold ${tipoBadgeClass(
+                                tpl.tipo
+                              )}`}
+                            >
                               {tipoLabel(tpl.tipo)}
                             </span>
                             {acctSummary && (
-                              <span className="text-[11px] text-slate-500 truncate max-w-[260px]">
+                              <span className="text-[11px] text-slate-500 truncate max-w-[240px]">
                                 {acctSummary}
                               </span>
                             )}
                           </div>
                         </div>
-                        <div className="text-right font-mono text-xs sm:text-sm font-bold tabular-nums text-slate-900 whitespace-nowrap shrink-0">
+                        <div className="text-right text-[13px] sm:text-sm font-bold tabular-nums text-slate-900 whitespace-nowrap shrink-0">
                           {tpl.monto !== null && tpl.monto !== undefined
                             ? `${formatAmount(tpl.monto, lang)} ${tpl.moneda || ''}`.trim()
                             : t.common.noData}
@@ -526,19 +539,19 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
                       </div>
 
                       {tpl.glosa1 && (
-                        <p className="text-[11px] text-slate-600 line-clamp-2">{tpl.glosa1}</p>
+                        <p className="text-[11.5px] text-slate-600 line-clamp-2">{tpl.glosa1}</p>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                    <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           disabled={!online || busyKey !== null}
                           onClick={() => setEditingTemplate(tpl)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 min-h-[36px] sm:min-h-[32px] text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                         >
-                          <Edit3 className="h-3 w-3" />
+                          <Edit3 className="h-3.5 w-3.5" />
                           <span>{t.recurrentes.editar}</span>
                         </button>
                         <button
@@ -546,7 +559,7 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
                           disabled={!online || busyKey !== null}
                           onClick={() => setDeletingTemplate(tpl)}
                           aria-label={t.recurrentes.eliminarPlantilla}
-                          className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 cursor-pointer"
+                          className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white min-h-[36px] min-w-[36px] sm:min-h-[32px] sm:min-w-[32px] text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-[#DC4545] disabled:opacity-50 cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -563,9 +576,9 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
                             )
                           )
                         }
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#009B70] px-3.5 min-h-[36px] sm:min-h-[32px] text-xs font-semibold text-white hover:bg-[#006B52] cursor-pointer"
                       >
-                        <Sparkles className="h-3 w-3" />
+                        <Sparkles className="h-3.5 w-3.5" />
                         <span>{t.recurrentes.usarPlantilla}</span>
                       </button>
                     </div>
@@ -587,9 +600,9 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
               type="button"
               disabled={!online || busyKey !== null}
               onClick={() => void handleGenerateDue()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[36px] text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${busyKey === 'generate' ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 text-[#6462A6] ${busyKey === 'generate' ? 'animate-spin' : ''}`} />
               <span>
                 {busyKey === 'generate' ? t.recurrentes.generando : t.recurrentes.generarPendientes}
               </span>
@@ -599,7 +612,7 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
               type="button"
               disabled={!online || busyKey !== null}
               onClick={() => setEditingProgramado(null)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 min-h-[36px] text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#6462A6] px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-white hover:bg-[#4E4C8A] disabled:opacity-50 cursor-pointer shadow-[0_2px_6px_rgba(100,98,166,0.26)]"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>{t.recurrentes.nuevaProgramacion}</span>
@@ -614,11 +627,11 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
           ) : (
             <>
               {/* Desktop Table */}
-              <div className="hidden md:block rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
+              <div className="hidden md:block ck-surface overflow-hidden">
                 <StickyTableContainer maxHeightClass="max-h-[64vh]">
                 <table className="w-full border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <tr className="border-b border-slate-200 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
                       <th className="py-2.5 px-3 text-left">{t.recurrentes.nombre}</th>
                       <th className="py-2.5 px-3 text-left">{t.recurrentes.frecuencia}</th>
                       <th className="py-2.5 px-3 text-left">{t.recurrentes.proximaFecha}</th>
@@ -637,17 +650,28 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
                         <tr key={rec.id} className="hover:bg-slate-50/60">
                           <td className="py-2.5 px-3">
                             <p className="font-semibold text-slate-900">{rec.nombre}</p>
-                            <p className="text-[11px] text-slate-500">
-                              {[tipoLabel(rec.tipo), acctSummary].filter(Boolean).join(' · ')}
-                            </p>
+                            <div className="mt-0.5 flex items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${tipoBadgeClass(
+                                  rec.tipo
+                                )}`}
+                              >
+                                {tipoLabel(rec.tipo)}
+                              </span>
+                              {acctSummary && (
+                                <span className="text-[11px] text-slate-500 truncate max-w-[240px]">
+                                  {acctSummary}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
                             {freqLabel(rec)}
                           </td>
-                          <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                          <td className="py-2.5 px-3 tabular-nums text-slate-700 whitespace-nowrap">
                             {formatDateDisplay(rec.proximaFecha || rec.fechaInicio)}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                          <td className="py-2.5 px-3 text-right font-semibold tabular-nums text-slate-900 whitespace-nowrap">
                             {rec.monto !== null && rec.monto !== undefined
                               ? `${formatAmount(rec.monto, lang)} ${rec.moneda || ''}`.trim()
                               : t.common.noData}
@@ -725,29 +749,40 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
                   return (
                     <div
                       key={rec.id}
-                      className="rounded-xl border border-slate-200 bg-white p-3 space-y-2"
+                      className="ck-surface p-3.5 space-y-2.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 truncate">
+                          <p className="text-[13px] font-semibold text-slate-900 truncate">
                             {rec.nombre}
                           </p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            {[tipoLabel(rec.tipo), acctSummary].filter(Boolean).join(' · ')}
-                          </p>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${tipoBadgeClass(
+                                rec.tipo
+                              )}`}
+                            >
+                              {tipoLabel(rec.tipo)}
+                            </span>
+                            {acctSummary && (
+                              <span className="text-[11px] text-slate-500 truncate max-w-[180px]">
+                                {acctSummary}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <span className="font-mono text-xs font-bold tabular-nums text-slate-900 whitespace-nowrap shrink-0">
+                        <span className="text-[13px] font-bold tabular-nums text-slate-900 whitespace-nowrap shrink-0">
                           {rec.monto !== null && rec.monto !== undefined
                             ? `${formatAmount(rec.monto, lang)} ${rec.moneda || ''}`.trim()
                             : t.common.noData}
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-600">
                         <span>{freqLabel(rec)}</span>
-                        <span className="font-mono">
+                        <span className="tabular-nums">
                           {t.recurrentes.proximaFecha}:{' '}
-                          {formatDateDisplay(rec.proximaFecha || rec.fechaInicio)}
+                          <strong className="text-slate-800">{formatDateDisplay(rec.proximaFecha || rec.fechaInicio)}</strong>
                         </span>
                       </div>
 
@@ -857,7 +892,7 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
                 type="button"
                 disabled={!online || busyKey !== null}
                 onClick={() => setConfirmAllTargets(selectedPendientesList)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 min-h-[36px] text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#009B70] px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-white hover:bg-[#006B52] disabled:opacity-50 cursor-pointer shadow-[0_2px_6px_rgba(0,155,112,0.22)]"
               >
                 <CheckCheck className="h-3.5 w-3.5" />
                 <span>
@@ -877,11 +912,11 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
           ) : (
             <>
               {/* Desktop Table */}
-              <div className="hidden md:block rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
+              <div className="hidden md:block ck-surface overflow-hidden">
                 <StickyTableContainer maxHeightClass="max-h-[64vh]">
                 <table className="w-full border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <tr className="border-b border-slate-200 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
                       <th className="py-2.5 px-2.5 w-8 text-center">
                         <input
                           type="checkbox"
@@ -1155,39 +1190,42 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
       )}
 
       {/* Confirm Delete Plantilla */}
-      {deletingTemplate && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-xl">
-            <h3 className="text-sm font-bold text-slate-900">
-              {t.recurrentes.eliminarPlantilla}
-            </h3>
-            <p className="text-xs text-slate-600">{t.recurrentes.confirmarEliminarPlantilla}</p>
-            <p className="text-xs font-semibold text-slate-900">{deletingTemplate.nombre}</p>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={busyKey !== null}
-                onClick={() => setDeletingTemplate(null)}
-                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                {t.recurrentes.cancelar}
-              </button>
-              <button
-                type="button"
-                disabled={busyKey !== null}
-                onClick={() => void handleDeleteTemplateConfirm()}
-                className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
-              >
-                {t.recurrentes.siEliminar}
-              </button>
-            </div>
-          </div>
+      <AdaptiveModal
+        open={Boolean(deletingTemplate)}
+        onClose={() => {
+          if (busyKey === null) setDeletingTemplate(null);
+        }}
+        disableClose={busyKey !== null}
+        title={t.recurrentes.eliminarPlantilla}
+        maxWidthClass="sm:max-w-sm"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={busyKey !== null}
+              onClick={() => setDeletingTemplate(null)}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              {t.recurrentes.cancelar}
+            </button>
+            <button
+              type="button"
+              disabled={busyKey !== null}
+              onClick={() => void handleDeleteTemplateConfirm()}
+              className="rounded-xl bg-[#DC4545] px-4 py-2 min-h-[40px] text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+            >
+              {t.recurrentes.siEliminar}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-xs">
+          <p className="text-slate-600">{t.recurrentes.confirmarEliminarPlantilla}</p>
+          {deletingTemplate && (
+            <p className="font-semibold text-slate-900">{deletingTemplate.nombre}</p>
+          )}
         </div>
-      )}
+      </AdaptiveModal>
 
       {/* Create / Edit Programado Modal */}
       {editingProgramado !== undefined && (
@@ -1201,40 +1239,45 @@ export const RecurrentesView: React.FC<RecurrentesViewProps> = ({
       )}
 
       {/* Confirm Delete Schedule */}
-      {deletingSchedule && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-xl">
-            <div className="flex items-center gap-2 text-slate-900">
-              <CalendarClock className="h-4 w-4 text-red-600 shrink-0" />
-              <h3 className="text-sm font-bold">{t.recurrentes.eliminarProgramacion}</h3>
-            </div>
-            <p className="text-xs text-slate-600">{t.recurrentes.confirmarEliminarProgramacion}</p>
-            <p className="text-xs font-semibold text-slate-900">{deletingSchedule.nombre}</p>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={busyKey !== null}
-                onClick={() => setDeletingSchedule(null)}
-                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                {t.recurrentes.cancelar}
-              </button>
-              <button
-                type="button"
-                disabled={busyKey !== null}
-                onClick={() => void handleDeleteScheduleConfirm()}
-                className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
-              >
-                {t.recurrentes.siEliminar}
-              </button>
-            </div>
+      <AdaptiveModal
+        open={Boolean(deletingSchedule)}
+        onClose={() => {
+          if (busyKey === null) setDeletingSchedule(null);
+        }}
+        disableClose={busyKey !== null}
+        title={t.recurrentes.eliminarProgramacion}
+        maxWidthClass="sm:max-w-sm"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={busyKey !== null}
+              onClick={() => setDeletingSchedule(null)}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              {t.recurrentes.cancelar}
+            </button>
+            <button
+              type="button"
+              disabled={busyKey !== null}
+              onClick={() => void handleDeleteScheduleConfirm()}
+              className="rounded-xl bg-[#DC4545] px-4 py-2 min-h-[40px] text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+            >
+              {t.recurrentes.siEliminar}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-xs">
+          <div className="flex items-start gap-2 text-slate-600">
+            <CalendarClock className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+            <p>{t.recurrentes.confirmarEliminarProgramacion}</p>
           </div>
+          {deletingSchedule && (
+            <p className="font-semibold text-slate-900">{deletingSchedule.nombre}</p>
+          )}
         </div>
-      )}
+      </AdaptiveModal>
 
       {/* Edit Pending Modal */}
       {editingPendiente && (

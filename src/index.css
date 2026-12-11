@@ -1,25 +1,59 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Exact CONTA KLASSEN semantic brand tokens */
+  --color-ck-green: #009B70;
+  --color-ck-green-dark: #006B52;
+  --color-ck-green-light: #E5F5ED;
+  --color-ck-blue: #2476D2;
+  --color-ck-red: #DC4545;
+  --color-ck-orange: #E89B19;
+  --color-ck-violet: #6462A6;
+  --color-ck-violet-light: #EEEDF7;
+  --color-ck-canvas: #F3F6F5;
+}
+
+:root {
+  --ck-green: #009B70;
+  --ck-green-dark: #006B52;
+  --ck-green-light: #E5F5ED;
+  --ck-blue: #2476D2;
+  --ck-red: #DC4545;
+  --ck-orange: #E89B19;
+  --ck-violet: #6462A6;
+  --ck-violet-light: #EEEDF7;
+  --ck-canvas: #F3F6F5;
+  --ck-surface: #FFFFFF;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #f6f7f9;
+    background-color: #F3F6F5;
     color: #0f172a;
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
   }
 
   body {
     margin: 0;
-    background-color: #f6f7f9;
+    background-color: #F3F6F5;
     color: #0f172a;
-    overflow-x: hidden;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  #root {
+    height: 100%;
   }
 
   button:focus-visible,
@@ -27,13 +61,14 @@
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline: 2px solid rgba(5, 150, 105, 0.45);
+    outline: 2px solid rgba(0, 155, 112, 0.55);
     outline-offset: 1px;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
 }
 
 .pb-safe {
@@ -44,26 +79,61 @@
   padding-top: env(safe-area-inset-top, 0px);
 }
 
-/* Subtle Apple Liquid Glass surfaces for navigation chrome */
+/* ============================================================================
+ * Liquid Glass & Elevated Surface System (92%–97% opacity, moderate blur,
+ * luminous hairline edges, crisp contrast, low-GPU overhead)
+ * ============================================================================ */
+
+/* macOS desktop sidebar */
 .ck-glass-sidebar {
-  background: rgba(248, 250, 252, 0.86);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  background: rgba(248, 251, 249, 0.95);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  box-shadow: inset -1px 0 0 rgba(15, 23, 42, 0.06);
 }
 
+/* Fixed mobile header & sticky desktop top toolbar */
 .ck-glass-header {
-  background: rgba(255, 255, 255, 0.84);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 0 rgba(15, 23, 42, 0.07),
+    0 4px 14px -8px rgba(15, 23, 42, 0.08);
 }
 
-.ck-glass-tabbar {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
+/* iOS 27 Liquid Glass floating bottom dock (fixed to viewport) */
+.ck-glass-dock {
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 10px 28px -6px rgba(15, 23, 42, 0.14),
+    0 3px 10px -2px rgba(0, 107, 82, 0.06);
 }
 
-/* Unified accounting sticky table headers */
+/* iOS 27 Liquid Glass sheet / popover surface */
+.ck-glass-sheet {
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(12px) saturate(130%);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 -8px 30px -6px rgba(15, 23, 42, 0.16);
+}
+
+/* Crisp solid card surface for accounting content, tables, forms */
+.ck-surface {
+  background-color: #FFFFFF;
+  border: 1px solid rgba(15, 23, 42, 0.085);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.035), 0 1px 2px rgba(15, 23, 42, 0.02);
+}
+
+/* Unified accounting sticky table headers (Excel / Numbers clarity) */
 .ck-table-scroll {
   position: relative;
 }
@@ -72,8 +142,9 @@
   position: sticky;
   top: 0;
   z-index: 15;
-  background-color: #f8fafc;
-  box-shadow: inset 0 -1px 0 0 rgb(226, 232, 240);
+  background-color: #EFF4F2;
+  color: #334155;
+  box-shadow: inset 0 -1px 0 0 #CBD5E1;
 }
 
 .ck-table-scroll thead tr:nth-child(2) th {
@@ -81,23 +152,55 @@
   z-index: 14;
 }
 
-/* Compact Excel / Numbers style scrollbars */
-.ledger-scroll::-webkit-scrollbar {
-  height: 7px;
-  width: 7px;
+.ck-table-scroll tfoot {
+  position: sticky;
+  bottom: 0;
+  z-index: 12;
+  box-shadow: 0 -1px 0 0 #CBD5E1;
 }
 
-.ledger-scroll::-webkit-scrollbar-track {
-  background: #f8fafc;
+/* Discreet thin neutral-gray scrollbars across main viewport, tables, and modals */
+[data-ck-main-scroll],
+.ledger-scroll,
+.ck-thin-scroll {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.42) transparent;
 }
 
-.ledger-scroll::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+[data-ck-main-scroll]::-webkit-scrollbar,
+.ledger-scroll::-webkit-scrollbar,
+.ck-thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+@media (max-width: 767px) {
+  [data-ck-main-scroll]::-webkit-scrollbar,
+  .ledger-scroll::-webkit-scrollbar,
+  .ck-thin-scroll::-webkit-scrollbar {
+    width: 3px;
+    height: 3px;
+  }
+}
+
+[data-ck-main-scroll]::-webkit-scrollbar-track,
+.ledger-scroll::-webkit-scrollbar-track,
+.ck-thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-ck-main-scroll]::-webkit-scrollbar-thumb,
+.ledger-scroll::-webkit-scrollbar-thumb,
+.ck-thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.42);
   border-radius: 9999px;
 }
 
-.ledger-scroll::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+[data-ck-main-scroll]::-webkit-scrollbar-thumb:hover,
+.ledger-scroll::-webkit-scrollbar-thumb:hover,
+.ck-thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.62);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -128,7 +231,11 @@
     color: #000000 !important;
   }
 
-  body {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
     background: #ffffff !important;
     color: #000000 !important;
     -webkit-print-color-adjust: exact;

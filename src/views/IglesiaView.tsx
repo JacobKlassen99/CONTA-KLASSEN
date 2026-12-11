@@ -1,10 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Banknote, CheckCircle2, Info, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Banknote, CheckCircle2, RefreshCw } from 'lucide-react';
 import { AccountCombobox } from '../components/AccountCombobox';
-import { ExcelExportButton } from '../components/ExcelExportButton';
-import { ReportPrintActions } from '../components/ReportPrintActions';
 import { EmptyStateBox, ErrorStateBox } from '../components/StateFeedback';
-import { StickyTableContainer } from '../components/ui/AppleUI';
+import {
+  AdaptiveModal,
+  InfoIconButton,
+  LiquidGlassIcon,
+  ResponsiveExportBar,
+  SegmentedControl,
+  StickyTableContainer,
+} from '../components/ui/AppleUI';
+import { useViewport } from '../hooks/useViewport';
 import { useI18n } from '../i18n/I18nContext';
 import {
   computeChurchModuleLocal,
@@ -131,6 +137,7 @@ interface SummaryRowSpec {
   muted?: boolean;
   signed?: boolean;
   highlightCredit?: boolean;
+  highlightPaid?: boolean;
 }
 
 export const IglesiaView: React.FC<IglesiaViewProps> = ({
@@ -141,6 +148,7 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
   tcFecha,
 }) => {
   const { t, lang } = useI18n();
+  const { isMobile } = useViewport();
   const localVersion = useLocalDataVersion();
   const [moduleData, setModuleData] = useState<ChurchViewData | null>(null);
   const [configData, setConfigData] = useState<Record<string, unknown> | null>(null);
@@ -368,12 +376,8 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
   const summaryRows = useMemo<SummaryRowSpec[]>(() => {
     if (!summary) return [];
 
-    // Consolidated "Todas las gestiones" summary — displays all 10 accounting concepts clearly
+    // Consolidated "Todas las gestiones" summary — simplified, no internal 10% base breakdown
     if (isAllMode) {
-      const recHistBs = summary.reconocidoHistoricoBs ?? 0;
-      const recHistUsd = summary.reconocidoHistoricoUsd ?? 0;
-      const transPasivoBs = summary.transferidoPasivoBs ?? moduleData?.transferredToLiabilityBs ?? 0;
-      const transPasivoUsd = summary.transferidoPasivoUsd ?? moduleData?.transferredToLiabilityUsd ?? 0;
       const ajusteTotalBs = summary.ajusteGestionesAnterioresBs ?? 0;
       const ajusteTotalUsd = summary.ajusteGestionesAnterioresUsd ?? 0;
       const saldoFavorTotalBs = summary.saldoFavorBs ?? 0;
@@ -381,110 +385,53 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
 
       const rows: SummaryRowSpec[] = [
         {
-          key: 'ingresosAcumulados',
-          label: t.iglesia.ingresosAcumulados,
-          bs: summary.ingresosSujetosBs,
-          usd: summary.ingresosSujetosUsd,
-        },
-        {
-          key: 'descuentosAcumulados',
-          label: t.iglesia.descuentosAcumulados,
-          bs: summary.descuentosBaseBs ?? 0,
-          usd: summary.descuentosBaseUsd ?? 0,
-        },
-        {
-          key: 'baseAcumulada',
-          label: t.iglesia.baseAcumulada,
-          bs: summary.baseCalculoBs,
-          usd: summary.baseCalculoUsd,
-        },
-        {
           key: 'obligacionesGeneradas',
-          label: t.iglesia.obligacionesGeneradas,
+          label: t.iglesia.deboEntregar,
           bs: summary.deboEntregarBs ?? summary.diezmoCalculadoBs,
           usd: summary.deboEntregarUsd ?? summary.diezmoCalculadoUsd,
         },
         {
-          key: 'reconocimientosHistoricos',
-          label: t.iglesia.reconocimientosHistoricos,
-          hint: t.iglesia.reconocimientoHint,
-          bs: recHistBs,
-          usd: recHistUsd,
-          muted: true,
-        },
-        {
           key: 'pagosEfectuados',
-          label: t.iglesia.pagosEfectuados,
-          hint: t.iglesia.pagadoEfectivoHint,
+          label: t.iglesia.entregado,
           bs: summary.pagadoEfectivoBs ?? summary.entregadoBs ?? 0,
           usd: summary.pagadoEfectivoUsd ?? summary.entregadoUsd ?? 0,
+          highlightPaid: true,
         },
-        {
-          key: 'transferidoPasivo',
-          label: t.iglesia.transferidoPasivo,
-          bs: transPasivoBs,
-          usd: transPasivoUsd,
-        },
-        {
+      ];
+
+      if (Math.abs(ajusteTotalBs) >= 0.005 || Math.abs(ajusteTotalUsd) >= 0.005) {
+        rows.push({
           key: 'ajustesTotal',
           label: t.iglesia.ajustesTotal,
           bs: ajusteTotalBs,
           usd: ajusteTotalUsd,
           signed: true,
-        },
-        {
-          key: 'pasivoPendienteActual',
-          label: t.iglesia.pasivoPendienteActual,
-          bs: summary.saldoHistoricoBs ?? moduleData?.saldoHistoricoBs ?? 0,
-          usd: summary.saldoHistoricoUsd ?? moduleData?.saldoHistoricoUsd ?? 0,
-        },
-        {
-          key: 'pendienteTotalActual',
-          label: t.iglesia.pendienteTotalActual,
-          bs: summary.pendienteTotalBs ?? moduleData?.totalPendienteBs ?? 0,
-          usd: summary.pendienteTotalUsd ?? moduleData?.totalPendienteUsd ?? 0,
-          bold: true,
-        },
-        {
+        });
+      }
+
+      if (saldoFavorTotalBs >= 0.005 || saldoFavorTotalUsd >= 0.005) {
+        rows.push({
           key: 'saldoFavor',
           label: t.iglesia.saldoFavor,
           bs: saldoFavorTotalBs,
           usd: saldoFavorTotalUsd,
-          highlightCredit: saldoFavorTotalBs >= 0.005,
-          muted: saldoFavorTotalBs < 0.005,
-        },
-      ];
+          highlightCredit: true,
+        });
+      }
+
+      rows.push({
+        key: 'pendienteTotalActual',
+        label: t.iglesia.pendiente,
+        bs: summary.pendienteTotalBs ?? moduleData?.totalPendienteBs ?? 0,
+        usd: summary.pendienteTotalUsd ?? moduleData?.totalPendienteUsd ?? 0,
+        bold: true,
+      });
 
       return rows;
     }
 
-    // Unified single-gestion summary (works uniformly for both historical and modern years)
-    const rows: SummaryRowSpec[] = [];
-    const hasIng = summary.ingresosSujetosBs !== null && summary.ingresosSujetosBs !== undefined;
-    if (hasIng) {
-      rows.push(
-        {
-          key: 'ingresosSujetos',
-          label: t.iglesia.ingresosSujetos,
-          bs: summary.ingresosSujetosBs,
-          usd: summary.ingresosSujetosUsd,
-        },
-        {
-          key: 'descuentosBase',
-          label: t.iglesia.descuentosBase,
-          bs: summary.descuentosBaseBs ?? 0,
-          usd: summary.descuentosBaseUsd ?? 0,
-        },
-        {
-          key: 'baseCalculo',
-          label: t.iglesia.baseCalculo,
-          bs: summary.baseCalculoBs,
-          usd: summary.baseCalculoUsd,
-        }
-      );
-    }
-
-    rows.push(
+    // Simplified single-gestion summary: Debo entregar, Entregado, Pendiente (+ real adjustments/credits if non-zero)
+    const rows: SummaryRowSpec[] = [
       {
         key: 'deboEntregar',
         label: t.iglesia.deboEntregar,
@@ -494,35 +441,11 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
       {
         key: 'entregado',
         label: t.iglesia.entregado,
-        hint: isHistoricalGestion ? t.iglesia.pagadoEfectivoHint : undefined,
         bs: summary.pagadoEfectivoBs ?? summary.entregadoBs ?? summary.aportadoBs ?? 0,
         usd: summary.pagadoEfectivoUsd ?? summary.entregadoUsd ?? summary.aportadoUsd ?? 0,
-      }
-    );
-
-    const recHistBs = summary.reconocidoHistoricoBs ?? 0;
-    const recHistUsd = summary.reconocidoHistoricoUsd ?? 0;
-    if (Math.abs(recHistBs) >= 0.005 || Math.abs(recHistUsd) >= 0.005) {
-      rows.push({
-        key: 'reconocidoHistorico',
-        label: t.iglesia.reconocidoHistorico,
-        hint: t.iglesia.reconocimientoHint,
-        bs: recHistBs,
-        usd: recHistUsd,
-      });
-    }
-
-    const difRedBs = summary.diferenciaRedondeoBs ?? 0;
-    const difRedUsd = summary.diferenciaRedondeoUsd ?? 0;
-    if (Math.abs(difRedBs) >= 0.005) {
-      rows.push({
-        key: 'diferenciaRedondeo',
-        label: t.iglesia.diferenciaRedondeo,
-        bs: difRedBs,
-        usd: difRedUsd,
-        muted: true,
-      });
-    }
+        highlightPaid: true,
+      },
+    ];
 
     const ajusteAntBs = summary.ajusteGestionesAnterioresBs ?? 0;
     const ajusteAntUsd = summary.ajusteGestionesAnterioresUsd ?? 0;
@@ -536,56 +459,73 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
       });
     }
 
-    const transBs = summary.transferidoPasivoBs ?? moduleData?.transferredToLiabilityBs ?? 0;
-    const transUsd = summary.transferidoPasivoUsd ?? moduleData?.transferredToLiabilityUsd ?? 0;
-    if (Math.abs(transBs) >= 0.005 || Math.abs(transUsd) >= 0.005) {
-      rows.push({
-        key: 'transferidoPasivo',
-        label: t.iglesia.transferidoPasivo,
-        bs: transBs,
-        usd: transUsd,
-      });
-    }
-
     const saldoFavorBs = summary.saldoFavorBs ?? 0;
     const saldoFavorUsd = summary.saldoFavorUsd ?? 0;
     if (saldoFavorBs >= 0.005 || saldoFavorUsd >= 0.005) {
       rows.push({
         key: 'saldoFavor',
         label: t.iglesia.saldoFavor,
-        hint: t.iglesia.saldoFavorHint,
         bs: saldoFavorBs,
         usd: saldoFavorUsd,
         highlightCredit: true,
       });
     }
 
-    const pendingRowLabel = summaryGestionLabel
-      ? t.iglesia.pendienteGestionAnio.replace('{anio}', summaryGestionLabel)
-      : t.iglesia.quedaPorEntregar;
-
     rows.push({
       key: 'pendienteGestionRow',
-      label: pendingRowLabel,
+      label: t.iglesia.pendiente,
       bs: summary.quedaPorEntregarBs ?? summary.pendienteBs ?? 0,
       usd: summary.quedaPorEntregarUsd ?? summary.pendienteUsd ?? 0,
       bold: true,
     });
 
-    const pagosAntBs = summary.pagosAnterioresBs ?? moduleData?.priorPaymentsBs ?? 0;
-    const pagosAntUsd = summary.pagosAnterioresUsd ?? moduleData?.priorPaymentsUsd ?? 0;
-    if (pagosAntBs > 0.004 || pagosAntUsd > 0.004) {
-      rows.push({
-        key: 'pagosAnteriores',
-        label: t.iglesia.pagosAnteriores,
-        bs: pagosAntBs,
-        usd: pagosAntUsd,
-        muted: true,
-      });
-    }
-
     return rows;
-  }, [summary, isAllMode, isHistoricalGestion, summaryGestionLabel, moduleData, t]);
+  }, [summary, isAllMode, moduleData, t]);
+
+  // Filter out internal 10% income/discount calculation lines from the visible UI history
+  const visibleRecords = useMemo(
+    () =>
+      records.filter(
+        (rec) => rec.categoria !== 'ingreso_sujeto' && rec.categoria !== 'descuento_base'
+      ),
+    [records]
+  );
+
+  const consolidatedHasSaldoFavor = useMemo(
+    () => consolidatedRows.some((r) => (r.saldoFavorBs ?? 0) >= 0.005),
+    [consolidatedRows]
+  );
+
+  const verificationInfoText = useMemo(() => {
+    const parts: string[] = [];
+    if (moduleData?.lastVerifiedAt) {
+      parts.push(
+        t.iglesia.ultimaVerificacion.replace(
+          '{fecha}',
+          formatVerifiedTimestamp(moduleData.lastVerifiedAt, lang) || moduleData.lastVerifiedAt
+        )
+      );
+    } else {
+      parts.push(t.iglesia.datosLocalesHint);
+    }
+    if (isPendingBgSync || (verificationPendingUpdate && !checkingServer && !syncingOfficial)) {
+      parts.push(t.iglesia.pendienteActualizacion);
+    } else if (moduleData?.validation === 'official_fallback') {
+      parts.push(t.reportes.validationOfficial);
+    } else if (moduleData?.validation === 'pending_validation' && !checkingServer && !syncingOfficial) {
+      parts.push(t.reportes.validationPending);
+    }
+    return parts.join(' · ');
+  }, [
+    moduleData?.lastVerifiedAt,
+    moduleData?.validation,
+    isPendingBgSync,
+    verificationPendingUpdate,
+    checkingServer,
+    syncingOfficial,
+    lang,
+    t,
+  ]);
 
   const hasValues =
     summary &&
@@ -915,291 +855,232 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
   };
 
   return (
-    <div className="max-w-4xl space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div>
-          <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
-            {t.iglesia.title}
-          </h1>
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5 text-[11px] text-slate-500">
-            {moduleData?.lastVerifiedAt && (
-              <span>
-                {t.iglesia.ultimaVerificacion.replace(
-                  '{fecha}',
-                  formatVerifiedTimestamp(moduleData.lastVerifiedAt, lang) || moduleData.lastVerifiedAt
-                )}
-              </span>
-            )}
-            {(isPendingBgSync || (verificationPendingUpdate && !checkingServer && !syncingOfficial)) && (
-              <span className="text-amber-700 font-medium">
-                {t.iglesia.pendienteActualizacion}
-              </span>
-            )}
-            {!isPendingBgSync &&
-              !verificationPendingUpdate &&
-              moduleData &&
-              hasValues &&
-              moduleData.validation === 'official_fallback' && (
-                <span>{t.reportes.validationOfficial}</span>
-              )}
-            {!isPendingBgSync &&
-              !verificationPendingUpdate &&
-              moduleData &&
-              hasValues &&
-              moduleData.validation === 'pending_validation' &&
-              !checkingServer &&
-              !syncingOfficial && <span>{t.reportes.validationPending}</span>}
+    <div className="max-w-5xl space-y-5">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1">
+            <h1 className="text-[20px] sm:text-xl font-bold tracking-tight text-slate-900">
+              {t.iglesia.title}
+            </h1>
+            <InfoIconButton
+              title={t.iglesia.estadoVerificacionTitle}
+              description={verificationInfoText}
+            />
           </div>
+          {(isPendingBgSync ||
+            (verificationPendingUpdate && !checkingServer && !syncingOfficial)) && (
+            <p className="mt-0.5 text-[11px] font-semibold text-[#B26E06]">
+              {t.iglesia.pendienteActualizacion}
+            </p>
+          )}
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
-          {moduleData && (
-            <>
-              <ExcelExportButton
-                onExport={async () => {
-                  setExportError(null);
-                  await exportIglesiaXlsx(
-                    {
-                      moduleData,
-                      gestion: selectedGestion || '',
-                      tcVigente: defaultTc,
-                      recordsOverride: records,
-                    },
-                    lang
-                  );
-                }}
-                onError={(msg) => setExportError(msg)}
-              />
-              <ReportPrintActions
-                compactOnMobile
-                buildSource={() => ({
-                  reportId: 'iglesia',
-                  moduleData,
-                  records,
-                  gestion: selectedGestion || '',
-                  tcValor: defaultTc,
-                  tcFecha,
-                })}
-              />
-            </>
-          )}
           {(hasCurrentGestionPending || hasPriorObligations) && (
             <button
               type="button"
               onClick={() => openPayModal()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#009B70] px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white hover:bg-[#006B52] active:scale-[0.98] transition-all cursor-pointer shadow-[0_2px_6px_rgba(0,155,112,0.22)]"
             >
               <Banknote className="h-3.5 w-3.5" />
               <span>{t.iglesia.registrarPago}</span>
             </button>
           )}
+          {moduleData && (
+            <ResponsiveExportBar
+              onExportExcel={async () => {
+                setExportError(null);
+                await exportIglesiaXlsx(
+                  {
+                    moduleData,
+                    gestion: selectedGestion || '',
+                    tcVigente: defaultTc,
+                    recordsOverride: records,
+                  },
+                  lang
+                );
+              }}
+              onExcelError={(msg) => setExportError(msg)}
+              buildPrintSource={() => ({
+                reportId: 'iglesia',
+                moduleData,
+                records,
+                gestion: selectedGestion || '',
+                tcValor: defaultTc,
+                tcFecha,
+              })}
+            />
+          )}
           <button
             type="button"
             onClick={() => void handleVerifyServer()}
             disabled={checkingServer}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
+            title={t.iglesia.consultarServidor}
+            aria-label={t.iglesia.consultarServidor}
+            className="inline-flex items-center justify-center rounded-xl p-1 min-h-[38px] min-w-[38px] border border-slate-200/85 bg-white hover:bg-slate-50 active:scale-[0.96] transition-all cursor-pointer disabled:opacity-50 shadow-[0_1px_2px_rgba(15,23,42,0.04)] shrink-0"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${checkingServer ? 'animate-spin' : ''}`} />
-            <span>{t.iglesia.consultarServidor}</span>
+            <LiquidGlassIcon
+              icon={RefreshCw}
+              tone="amber"
+              size="sm"
+              iconClassName={checkingServer ? 'animate-spin' : ''}
+            />
           </button>
         </div>
       </div>
 
       {exportError && (
         <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-          <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+          <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0" />
           <span>{exportError}</span>
         </div>
       )}
 
       {successNotice && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+        <div className="flex items-center gap-2 rounded-xl border border-[#009B70]/25 bg-[#E5F5ED] px-3.5 py-2.5 text-xs font-medium text-[#006B52]">
+          <CheckCircle2 className="h-4 w-4 text-[#009B70] shrink-0" />
           <span>{successNotice}</span>
         </div>
       )}
 
       {serverError && <ErrorStateBox message={serverError} onRetry={() => void handleVerifyServer()} />}
 
+      {/* Main Executive Summary: Single grouped white card + Prominent soft-gold Total Pending card */}
       {showPendingBreakdown && moduleData && (
-        <div
-          className={`grid grid-cols-1 gap-2.5 ${
-            isViewingDifferentHistoricalYear
-              ? 'sm:grid-cols-2 lg:grid-cols-4'
-              : 'sm:grid-cols-3'
-          }`}
-        >
-          {isViewingDifferentHistoricalYear ? (
-            <>
-              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
-                <p className="text-[11px] font-medium text-slate-500">
-                  {t.iglesia.pendienteGestionAnio.replace('{anio}', summaryGestionLabel)}
-                </p>
-                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
-                  {formatAmount(moduleData.selectedGestionPendingBs ?? 0, lang)} Bs
-                </p>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
+          <div className="lg:col-span-7 rounded-[20px] ck-surface divide-y divide-slate-100 overflow-hidden flex flex-col justify-center">
+            {isViewingDifferentHistoricalYear && (
+              <div className="px-4 sm:px-5 py-3.5 flex items-baseline justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-[11.5px] font-semibold text-slate-500">
+                    {t.iglesia.pendienteGestionAnio.replace('{anio}', summaryGestionLabel)}
+                  </p>
+                  <p className="mt-0.5 text-[18px] font-bold tabular-nums text-slate-900">
+                    {formatAmount(moduleData.selectedGestionPendingBs ?? 0, lang)}{' '}
+                    <span className="text-xs font-semibold text-slate-500">Bs</span>
+                  </p>
+                </div>
                 {moduleData.selectedGestionPendingUsd !== null &&
                   moduleData.selectedGestionPendingUsd !== undefined && (
-                    <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                      {formatAmount(moduleData.selectedGestionPendingUsd, lang)} USD
+                    <div className="text-right shrink-0">
+                      <p className="text-sm font-semibold tabular-nums text-[#006B52]">
+                        {formatAmount(moduleData.selectedGestionPendingUsd, lang)}{' '}
+                        <span className="text-[11px] font-medium">USD</span>
+                      </p>
                       {moduleData.valuationTcUsed ? (
-                        <span className="ml-1 text-[10px] text-slate-400">
-                          · {moduleData.valuationTcSource === 'cierre' ? t.iglesia.tcCierreAplicado : t.iglesia.tcActualAplicado}{' '}
-                          {formatRate(moduleData.valuationTcUsed, lang)}
-                        </span>
+                        <p className="text-[10.5px] tabular-nums text-slate-400">
+                          TC {formatRate(moduleData.valuationTcUsed, lang)}
+                        </p>
                       ) : null}
-                    </p>
+                    </div>
                   )}
               </div>
-              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
-                <p className="text-[11px] font-medium text-slate-500">
-                  {t.iglesia.pasivoHistoricoHasta.replace('{anio}', String(cutoffYear))}
-                </p>
-                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
-                  {formatAmount(moduleData.saldoHistoricoBs, lang)} Bs
-                </p>
-                {moduleData.saldoHistoricoUsd !== null && (
-                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                    {formatAmount(moduleData.saldoHistoricoUsd, lang)} USD
-                  </p>
-                )}
-              </div>
-              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
-                <p className="text-[11px] font-medium text-slate-500">
-                  {operationalGestionLabel
-                    ? t.iglesia.pendienteGestionAnio.replace('{anio}', operationalGestionLabel)
-                    : t.iglesia.pendienteGestion}
-                </p>
-                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
-                  {formatAmount(moduleData.pendienteGestionBs, lang)} Bs
-                </p>
-                {moduleData.pendienteGestionUsd !== null && (
-                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                    {formatAmount(moduleData.pendienteGestionUsd, lang)} USD
-                  </p>
-                )}
-                {moduleData.saldoFavorGestionBs !== null &&
-                  moduleData.saldoFavorGestionBs !== undefined &&
-                  moduleData.saldoFavorGestionBs >= 0.005 && (
-                    <p className="mt-1 text-[11px] font-medium text-emerald-700">
-                      {t.iglesia.saldoFavor}:{' '}
-                      <span className="font-mono tabular-nums font-semibold">
-                        {formatAmount(moduleData.saldoFavorGestionBs, lang)} Bs
-                      </span>
-                    </p>
-                  )}
-              </div>
-              <div className="rounded-2xl border border-emerald-200/90 bg-emerald-50/50 shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
-                <p className="text-[11px] font-semibold text-emerald-800">
-                  {t.iglesia.pendienteTotalActual}
-                </p>
-                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-emerald-950">
-                  {formatAmount(moduleData.totalPendienteBs, lang)} Bs
-                </p>
-                {moduleData.totalPendienteUsd !== null && (
-                  <p className="text-[11px] font-mono tabular-nums text-emerald-700">
-                    {formatAmount(moduleData.totalPendienteUsd, lang)} USD
-                    {moduleData.currentTcUsed ? (
-                      <span className="ml-1 text-[10px] text-emerald-700/75">
-                        · {t.iglesia.tcActualAplicado} {formatRate(moduleData.currentTcUsed, lang)}
-                      </span>
-                    ) : null}
-                  </p>
-                )}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
-                <p className="text-[11px] font-medium text-slate-500">
-                  {t.iglesia.pasivoHistoricoHasta.replace('{anio}', String(cutoffYear))}
-                </p>
-                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
-                  {formatAmount(moduleData.saldoHistoricoBs, lang)} Bs
-                </p>
-                {moduleData.saldoHistoricoUsd !== null && (
-                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                    {formatAmount(moduleData.saldoHistoricoUsd, lang)} USD
-                  </p>
-                )}
-              </div>
-              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
-                <p className="text-[11px] font-medium text-slate-500">
-                  {operationalGestionLabel
-                    ? t.iglesia.pendienteGestionAnio.replace('{anio}', operationalGestionLabel)
-                    : t.iglesia.pendienteGestion}
-                </p>
-                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
-                  {formatAmount(moduleData.pendienteGestionBs, lang)} Bs
-                </p>
-                {moduleData.pendienteGestionUsd !== null && (
-                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                    {formatAmount(moduleData.pendienteGestionUsd, lang)} USD
-                  </p>
-                )}
-                {moduleData.saldoFavorGestionBs !== null &&
-                  moduleData.saldoFavorGestionBs !== undefined &&
-                  moduleData.saldoFavorGestionBs >= 0.005 && (
-                    <p className="mt-1 text-[11px] font-medium text-emerald-700">
-                      {t.iglesia.saldoFavor}:{' '}
-                      <span className="font-mono tabular-nums font-semibold">
-                        {formatAmount(moduleData.saldoFavorGestionBs, lang)} Bs
-                      </span>
-                    </p>
-                  )}
-              </div>
-              <div className="rounded-2xl border border-emerald-200/90 bg-emerald-50/50 shadow-[0_1px_2px_rgba(15,23,42,0.04)] px-3.5 py-2.5">
-                <p className="text-[11px] font-semibold text-emerald-800">
-                  {t.iglesia.pendienteTotalActual}
-                </p>
-                <p className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-emerald-950">
-                  {formatAmount(moduleData.totalPendienteBs, lang)} Bs
-                </p>
-                {moduleData.totalPendienteUsd !== null && (
-                  <p className="text-[11px] font-mono tabular-nums text-emerald-700">
-                    {formatAmount(moduleData.totalPendienteUsd, lang)} USD
-                    {moduleData.currentTcUsed ? (
-                      <span className="ml-1 text-[10px] text-emerald-700/75">
-                        · {t.iglesia.tcActualAplicado} {formatRate(moduleData.currentTcUsed, lang)}
-                      </span>
-                    ) : null}
-                  </p>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      )}
+            )}
 
-      {!hasValues && obligations.length === 0 && records.length === 0 ? (
-        <EmptyStateBox title={t.iglesia.emptyTitle} description={t.iglesia.emptyDesc} />
-      ) : (
-        <>
-          {hasValues && (
-            <section className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  {isAllMode
-                    ? t.iglesia.todasConsolidadoTitle
-                    : `${t.iglesia.detalleGestion} ${summaryGestionLabel}`}
-                </h2>
-                {moduleData?.valuationTcUsed ? (
-                  <span className="text-[11px] font-mono text-slate-500">
-                    {moduleData.valuationTcSource === 'cierre'
-                      ? t.iglesia.tcCierreAplicado
-                      : t.iglesia.tcActualAplicado}
-                    : <strong className="text-slate-700">{formatRate(moduleData.valuationTcUsed, lang)}</strong>
+            <div className="px-4 sm:px-5 py-3.5 flex items-baseline justify-between gap-4">
+              <div className="min-w-0">
+                <p className="text-[11.5px] font-semibold text-slate-500">
+                  {t.iglesia.pasivoHistoricoHasta.replace('{anio}', String(cutoffYear))}
+                </p>
+                <p className="mt-0.5 text-[18px] sm:text-[19px] font-bold tabular-nums text-slate-900">
+                  {formatAmount(moduleData.saldoHistoricoBs, lang)}{' '}
+                  <span className="text-xs font-semibold text-slate-500">Bs</span>
+                </p>
+              </div>
+              {moduleData.saldoHistoricoUsd !== null && (
+                <p className="text-sm sm:text-[15px] font-semibold tabular-nums text-[#006B52] shrink-0">
+                  {formatAmount(moduleData.saldoHistoricoUsd, lang)}{' '}
+                  <span className="text-[11px] font-medium">USD</span>
+                </p>
+              )}
+            </div>
+
+            <div className="px-4 sm:px-5 py-3.5 flex items-baseline justify-between gap-4">
+              <div className="min-w-0">
+                <p className="text-[11.5px] font-semibold text-slate-500">
+                  {operationalGestionLabel
+                    ? t.iglesia.pendienteGestionAnio.replace('{anio}', operationalGestionLabel)
+                    : t.iglesia.pendienteGestion}
+                </p>
+                <p className="mt-0.5 text-[18px] sm:text-[19px] font-bold tabular-nums text-slate-900">
+                  {formatAmount(moduleData.pendienteGestionBs, lang)}{' '}
+                  <span className="text-xs font-semibold text-slate-500">Bs</span>
+                </p>
+                {moduleData.saldoFavorGestionBs !== null &&
+                  moduleData.saldoFavorGestionBs !== undefined &&
+                  moduleData.saldoFavorGestionBs >= 0.005 && (
+                    <p className="mt-1 text-[11px] font-semibold text-[#006B52]">
+                      {t.iglesia.saldoFavor}:{' '}
+                      <span className="tabular-nums font-bold">
+                        {formatAmount(moduleData.saldoFavorGestionBs, lang)} Bs
+                      </span>
+                    </p>
+                  )}
+              </div>
+              {moduleData.pendienteGestionUsd !== null && (
+                <p className="text-sm sm:text-[15px] font-semibold tabular-nums text-[#006B52] shrink-0">
+                  {formatAmount(moduleData.pendienteGestionUsd, lang)}{' '}
+                  <span className="text-[11px] font-medium">USD</span>
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 rounded-[20px] border border-[#E89B19]/40 bg-gradient-to-br from-[#FFF9EE] via-[#FFFDF7] to-white shadow-[0_4px_16px_rgba(232,155,25,0.10)] px-5 py-4 sm:py-5 flex flex-col justify-center">
+            <p className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#B26E06]">
+              {t.iglesia.pendienteTotalActual}
+            </p>
+            <p className="mt-1.5 text-[24px] sm:text-[26px] font-extrabold tabular-nums tracking-tight text-slate-900 leading-tight">
+              {formatAmount(moduleData.totalPendienteBs, lang)}{' '}
+              <span className="text-sm font-bold text-[#B26E06]">Bs</span>
+            </p>
+            {moduleData.totalPendienteUsd !== null && (
+              <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
+                <p className="text-[14px] font-bold tabular-nums text-[#B26E06]">
+                  {formatAmount(moduleData.totalPendienteUsd, lang)}{' '}
+                  <span className="text-xs font-semibold">USD</span>
+                </p>
+                {moduleData.currentTcUsed ? (
+                  <span className="text-[11px] font-medium tabular-nums text-amber-900/65">
+                    {t.iglesia.tcActualAplicado} {formatRate(moduleData.currentTcUsed, lang)}
                   </span>
                 ) : null}
               </div>
-              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
-                <StickyTableContainer maxHeightClass="max-h-[55vh]">
-                <table className="w-full border-collapse text-xs sm:text-[13px]">
+            )}
+          </div>
+        </div>
+      )}
+
+      {!hasValues && obligations.length === 0 && visibleRecords.length === 0 ? (
+        <EmptyStateBox title={t.iglesia.emptyTitle} description={t.iglesia.emptyDesc} />
+      ) : (
+        <>
+          {/* Simplified Selected Gestion Table (Debo entregar / Entregado / Pendiente) */}
+          {hasValues && (
+            <section className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                <h2 className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                  {isAllMode
+                    ? t.iglesia.todasConsolidadoTitle
+                    : `${t.iglesia.gestionSeleccionada} · ${summaryGestionLabel}`}
+                </h2>
+                {moduleData?.valuationTcUsed ? (
+                  <span className="text-[11px] tabular-nums text-slate-500">
+                    {moduleData.valuationTcSource === 'cierre'
+                      ? t.iglesia.tcCierreAplicado
+                      : t.iglesia.tcActualAplicado}
+                    : <strong className="text-slate-800">{formatRate(moduleData.valuationTcUsed, lang)}</strong>
+                  </span>
+                ) : null}
+              </div>
+              <div className="rounded-[20px] ck-surface overflow-hidden">
+                <table className="w-full border-collapse text-[13px]">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                      <th className="py-2 px-3.5 text-left">{t.resultados.cuenta}</th>
-                      <th className="py-2 px-3.5 text-right w-32 sm:w-36">Bs</th>
-                      <th className="py-2 px-3.5 text-right w-32 sm:w-36">USD</th>
+                    <tr className="border-b border-slate-200/80 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
+                      <th className="py-2.5 px-4 text-left">{t.iglesia.conceptoCol}</th>
+                      <th className="py-2.5 px-3 sm:px-4 text-right w-[108px] sm:w-40">Bs</th>
+                      <th className="py-2.5 px-3 sm:px-4 text-right w-[96px] sm:w-40">USD</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1208,41 +1089,48 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
                         key={r.key}
                         className={
                           r.bold
-                            ? 'bg-emerald-50/40 font-semibold'
+                            ? 'bg-[#FFF9EE]/85 font-bold'
                             : r.highlightCredit
-                              ? 'bg-emerald-50/30 font-medium'
-                              : r.muted
-                                ? 'text-slate-500'
-                                : ''
+                              ? 'bg-[#E5F5ED]/55 font-medium'
+                              : 'hover:bg-slate-50/60'
                         }
                       >
                         <td
-                          className={`py-2.5 px-3.5 ${
-                            r.highlightCredit ? 'text-emerald-900' : 'text-slate-800'
+                          className={`py-3 px-4 ${
+                            r.highlightPaid || r.highlightCredit
+                              ? 'text-[#006B52] font-semibold'
+                              : r.bold
+                                ? 'text-slate-900 font-bold'
+                                : 'text-slate-800 font-medium'
                           }`}
                         >
-                          <span>{r.label}</span>
-                          {r.hint && (
-                            <span className="block text-[10px] font-normal text-slate-500 mt-0.5">
-                              {r.hint}
-                            </span>
-                          )}
+                          <span className="leading-snug block">{r.label}</span>
                         </td>
                         <td
-                          className={`py-2.5 px-3.5 text-right font-mono tabular-nums ${
-                            r.highlightCredit
-                              ? 'text-emerald-800 font-semibold'
-                              : r.signed && (r.bs ?? 0) < -0.004
-                                ? 'text-emerald-700'
-                                : r.signed && (r.bs ?? 0) > 0.004
-                                  ? 'text-amber-800'
-                                  : 'text-slate-900'
+                          className={`py-3 px-3 sm:px-4 text-right tabular-nums whitespace-nowrap ${
+                            r.highlightPaid || r.highlightCredit
+                              ? 'text-[#006B52] font-semibold'
+                              : r.bold
+                                ? 'text-[#B26E06] font-bold'
+                                : r.signed && (r.bs ?? 0) < -0.004
+                                  ? 'text-[#006B52] font-semibold'
+                                  : r.signed && (r.bs ?? 0) > 0.004
+                                    ? 'text-[#B26E06] font-semibold'
+                                    : 'text-slate-900 font-semibold'
                           }`}
                         >
                           {r.signed && r.bs !== null && r.bs !== undefined && r.bs > 0.004 ? '+' : ''}
                           {formatAmount(r.bs, lang)}
                         </td>
-                        <td className="py-2.5 px-3.5 text-right font-mono tabular-nums text-emerald-800">
+                        <td
+                          className={`py-3 px-3 sm:px-4 text-right tabular-nums whitespace-nowrap ${
+                            r.bold
+                              ? 'text-[#B26E06] font-bold'
+                              : r.highlightPaid || r.highlightCredit
+                                ? 'text-[#006B52] font-semibold'
+                                : 'text-slate-700 font-medium'
+                          }`}
+                        >
                           {r.signed && r.usd !== null && r.usd !== undefined && r.usd > 0.004 ? '+' : ''}
                           {formatAmount(r.usd, lang)}
                         </td>
@@ -1250,200 +1138,211 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
                     ))}
                   </tbody>
                 </table>
-                </StickyTableContainer>
               </div>
             </section>
           )}
 
+          {/* Consolidated Per-Gestion Overview (simplified — no internal ingresos sujetos / descuentos / base) */}
           {isAllMode && consolidatedRows.length > 0 && (
             <section className="space-y-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <h2 className="text-xs font-bold uppercase tracking-wide text-slate-600 px-0.5">
                 {t.iglesia.resumenPorGestionTitle} ({consolidatedRows.length})
               </h2>
-              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
-                <div className="overflow-x-auto">
+
+              {/* Desktop Table */}
+              <div className="hidden md:block rounded-[20px] ck-surface overflow-hidden">
+                <StickyTableContainer maxHeightClass="max-h-[55vh]">
                   <table className="w-full border-collapse text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                        <th className="py-2 px-3 text-left whitespace-nowrap">{t.iglesia.gestionCol}</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.ingresosSujetos}</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.descuentosBase}</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.baseCol}</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.deboEntregar}</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.reconocidoCol}</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.entregado}</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.transferidoCol}</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.ajustesCol}</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.pendiente} Bs</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">{t.iglesia.saldoFavorCol}</th>
+                      <tr className="border-b border-slate-200 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
+                        <th className="py-2.5 px-4 text-left whitespace-nowrap">{t.iglesia.gestionCol}</th>
+                        <th className="py-2.5 px-4 text-right whitespace-nowrap">{t.iglesia.deboEntregar}</th>
+                        <th className="py-2.5 px-4 text-right whitespace-nowrap">{t.iglesia.entregado}</th>
+                        <th className="py-2.5 px-4 text-right whitespace-nowrap">{t.iglesia.pendiente} Bs</th>
+                        {consolidatedHasSaldoFavor && (
+                          <th className="py-2.5 px-4 text-right whitespace-nowrap">{t.iglesia.saldoFavorCol}</th>
+                        )}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {consolidatedRows.map((row) => (
                         <tr key={row.gestionId} className="hover:bg-slate-50/70">
-                          <td className="py-1.5 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                          <td className="py-2.5 px-4 font-bold tabular-nums text-slate-900 whitespace-nowrap">
                             {row.anio ?? formatGestionLabel(row.gestionId)}
                           </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                            {formatAmount(row.ingresosSujetosBs, lang)}
-                          </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                            {formatAmount(row.descuentosBaseBs, lang)}
-                          </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                            {formatAmount(row.baseCalculoBs, lang)}
-                          </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                          <td className="py-2.5 px-4 text-right tabular-nums text-slate-900 font-medium whitespace-nowrap">
                             {formatAmount(row.deboEntregarBs, lang)}
                           </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                            {formatAmount(row.reconocidoHistoricoBs, lang)}
-                          </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                          <td className="py-2.5 px-4 text-right tabular-nums text-[#006B52] font-medium whitespace-nowrap">
                             {formatAmount(row.entregadoBs, lang)}
                           </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                            {formatAmount(row.transferidoPasivoBs, lang)}
-                          </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                            {row.ajusteGestionesAnterioresBs > 0.004 ? '+' : ''}
-                            {formatAmount(row.ajusteGestionesAnterioresBs, lang)}
-                          </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                          <td className="py-2.5 px-4 text-right tabular-nums font-bold text-[#B26E06] whitespace-nowrap">
                             {formatAmount(row.pendienteBs, lang)}
                           </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">
-                            {formatAmount(row.saldoFavorBs ?? 0, lang)}
-                          </td>
+                          {consolidatedHasSaldoFavor && (
+                            <td className="py-2.5 px-4 text-right tabular-nums font-semibold text-[#006B52] whitespace-nowrap">
+                              {formatAmount(row.saldoFavorBs ?? 0, lang)}
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                </div>
-              </div>
-            </section>
-          )}
-
-          {obligations.length > 0 && (
-            <section className="space-y-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                {t.iglesia.obligacionesPendientes} ({obligations.length})
-              </h2>
-              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
-                <StickyTableContainer maxHeightClass="max-h-[55vh]">
-                  <table className="w-full border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                        <th className="py-2 px-3 text-left">{t.iglesia.periodo}</th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">
-                          {t.iglesia.reconocidoCol}
-                        </th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">
-                          {t.iglesia.pagadoCol}
-                        </th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">
-                          {t.iglesia.pendiente} Bs
-                        </th>
-                        <th className="py-2 px-3 text-right whitespace-nowrap">
-                          {t.iglesia.pendiente} USD
-                        </th>
-                        <th className="no-print py-2 px-3 text-right">{t.iglesia.accion}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {obligations.map((obl) => {
-                        const rowKey = getObligationKey(obl);
-                        const label = formatObligationLabel(obl, t.common.noData);
-                        const pendingBs = obl.pendienteBs ?? obl.montoBs ?? 0;
-                        const recognizedBs =
-                          obl.reconocidoBs ??
-                          obl.montoBs ??
-                          (obl.pendienteBs !== null && obl.pendienteBs !== undefined
-                            ? round2((obl.pagadoBs ?? 0) + obl.pendienteBs)
-                            : obl.calculadoBs ?? null);
-                        const pendingUsdDisplay =
-                          defaultTc && defaultTc > 0
-                            ? Math.abs(pendingBs) < 0.005
-                              ? 0
-                              : round2(pendingBs / defaultTc)
-                            : obl.pendienteUsd ?? obl.montoUsd;
-                        const canPay = pendingBs > 0.005;
-                        return (
-                          <tr key={rowKey} className="hover:bg-slate-50/60">
-                            <td className="py-2 px-3 font-medium text-slate-800 whitespace-nowrap">
-                              {label}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                              {formatAmount(recognizedBs, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                              {formatAmount(obl.pagadoBs ?? 0, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
-                              {formatAmount(obl.pendienteBs ?? obl.montoBs, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-800 whitespace-nowrap">
-                              {formatAmount(pendingUsdDisplay, lang)}
-                            </td>
-                            <td className="no-print py-2 px-3 text-right whitespace-nowrap">
-                              {canPay ? (
-                                <button
-                                  type="button"
-                                  onClick={() => openPayModal(obl)}
-                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 transition-colors cursor-pointer"
-                                >
-                                  {t.iglesia.pagar}
-                                </button>
-                              ) : (
-                                <span className="text-slate-400">{t.common.noData}</span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
                 </StickyTableContainer>
               </div>
+
+              {/* Mobile Compact Cards (Zero Horizontal Scroll) */}
+              <div className="md:hidden space-y-2">
+                {consolidatedRows.map((row) => (
+                  <div key={`m-${row.gestionId}`} className="rounded-[18px] ck-surface p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold tabular-nums text-slate-900">
+                        {row.anio ?? formatGestionLabel(row.gestionId)}
+                      </span>
+                      <span className="text-xs font-bold tabular-nums text-[#B26E06]">
+                        {t.iglesia.pendiente}: {formatAmount(row.pendienteBs, lang)} Bs
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100 text-xs">
+                      <div>
+                        <span className="block text-[11px] text-slate-500">{t.iglesia.deboEntregar}</span>
+                        <span className="font-semibold tabular-nums text-slate-900">
+                          {formatAmount(row.deboEntregarBs, lang)} Bs
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="block text-[11px] text-slate-500">{t.iglesia.entregado}</span>
+                        <span className="font-semibold tabular-nums text-[#006B52]">
+                          {formatAmount(row.entregadoBs, lang)} Bs
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </section>
           )}
 
-          {records.length > 0 && (
-            <section className="space-y-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                {t.iglesia.historialTitle} ({records.length})
+          {/* Gestiones anteriores — Clean White Rounded Cards with hairline dividers */}
+          {obligations.length > 0 && (
+            <section className="space-y-2.5">
+              <h2 className="text-xs font-bold uppercase tracking-wide text-slate-600 px-0.5">
+                {t.iglesia.gestionesAnteriores} ({obligations.length})
               </h2>
-              <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
-                <StickyTableContainer maxHeightClass="max-h-[55vh]">
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {obligations.map((obl) => {
+                  const rowKey = getObligationKey(obl);
+                  const label = formatObligationLabel(obl, t.common.noData);
+                  const pendingBs = obl.pendienteBs ?? obl.montoBs ?? 0;
+                  const recognizedBs =
+                    obl.reconocidoBs ??
+                    obl.montoBs ??
+                    (obl.pendienteBs !== null && obl.pendienteBs !== undefined
+                      ? round2((obl.pagadoBs ?? 0) + obl.pendienteBs)
+                      : obl.calculadoBs ?? null);
+                  const pendingUsdDisplay =
+                    defaultTc && defaultTc > 0
+                      ? Math.abs(pendingBs) < 0.005
+                        ? 0
+                        : round2(pendingBs / defaultTc)
+                      : obl.pendienteUsd ?? obl.montoUsd;
+                  const canPay = pendingBs > 0.005;
+
+                  return (
+                    <div
+                      key={rowKey}
+                      className="rounded-[20px] ck-surface overflow-hidden divide-y divide-slate-100 flex flex-col justify-between"
+                    >
+                      <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                        <h3 className="text-[14px] font-bold text-slate-900 truncate">{label}</h3>
+                        {canPay && (
+                          <button
+                            type="button"
+                            onClick={() => openPayModal(obl)}
+                            className="no-print inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#009B70] px-3 py-1.5 min-h-[34px] text-xs font-semibold text-white hover:bg-[#006B52] active:scale-[0.98] transition-all cursor-pointer shrink-0 shadow-[0_1px_4px_rgba(0,155,112,0.22)]"
+                          >
+                            <Banknote className="h-3.5 w-3.5" />
+                            <span>{t.iglesia.registrarPago}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="px-4 py-3 grid grid-cols-3 gap-2.5 bg-white">
+                        <div className="min-w-0">
+                          <span className="block text-[11px] font-medium text-slate-500 truncate">
+                            {t.iglesia.reconocidoCol}
+                          </span>
+                          <span className="mt-0.5 block text-[13px] font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                            {formatAmount(recognizedBs, lang)} Bs
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="block text-[11px] font-medium text-slate-500 truncate">
+                            {t.iglesia.entregado}
+                          </span>
+                          <span className="mt-0.5 block text-[13px] font-semibold tabular-nums text-[#006B52] whitespace-nowrap">
+                            {formatAmount(obl.pagadoBs ?? 0, lang)} Bs
+                          </span>
+                        </div>
+                        <div className="min-w-0 text-right">
+                          <span className="block text-[11px] font-medium text-slate-500 truncate">
+                            {t.iglesia.pendiente}
+                          </span>
+                          <span className="mt-0.5 block text-[13.5px] font-bold tabular-nums text-[#B26E06] whitespace-nowrap">
+                            {formatAmount(obl.pendienteBs ?? obl.montoBs, lang)} Bs
+                          </span>
+                          <span className="block text-[11px] font-semibold tabular-nums text-[#006B52] whitespace-nowrap">
+                            {formatAmount(pendingUsdDisplay, lang)} USD
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Historial de pagos / registros (internal 10% income/discount rows excluded) */}
+          {visibleRecords.length > 0 && (
+            <section className="space-y-2">
+              <h2 className="text-xs font-bold uppercase tracking-wide text-slate-600 px-0.5">
+                {t.iglesia.historialTitle} ({visibleRecords.length})
+              </h2>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block rounded-[20px] ck-surface overflow-hidden">
+                <StickyTableContainer maxHeightClass="max-h-[48vh]">
                   <table className="w-full border-collapse text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                        <th className="py-2 px-3 text-left">{t.iglesia.fecha}</th>
-                        <th className="py-2 px-3 text-left">{t.iglesia.categoria}</th>
-                        <th className="py-2 px-3 text-left">{t.iglesia.periodo}</th>
-                        <th className="py-2 px-3 text-right">Bs</th>
-                        <th className="py-2 px-3 text-right">USD</th>
+                      <tr className="border-b border-slate-200 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
+                        <th className="py-2.5 px-3.5 text-left">{t.iglesia.fecha}</th>
+                        <th className="py-2.5 px-3.5 text-left">{t.iglesia.categoria}</th>
+                        <th className="py-2.5 px-3.5 text-left">{t.iglesia.periodo}</th>
+                        <th className="py-2.5 px-3.5 text-right">Bs</th>
+                        <th className="py-2.5 px-3.5 text-right">USD</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {records.map((rec, idx) => {
+                      {visibleRecords.map((rec, idx) => {
                         const catKey = rec.categoria || 'otro';
                         return (
                           <tr key={rec.id ? `${rec.id}-${idx}` : `rec-${idx}`} className="hover:bg-slate-50/60">
-                            <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">
+                            <td className="py-2.5 px-3.5 tabular-nums text-slate-600 whitespace-nowrap">
                               {formatDateDisplay(rec.fecha)}
                             </td>
-                            <td className="py-2 px-3 text-slate-700 whitespace-nowrap">
+                            <td className="py-2.5 px-3.5 text-slate-700 whitespace-nowrap">
                               {t.iglesia.categorias[catKey] ?? t.iglesia.categorias.otro}
                               {rec.gestionOrigen ? ` (${rec.gestionOrigen})` : ''}
                             </td>
-                            <td className="py-2 px-3 text-slate-800 max-w-[260px] truncate">
+                            <td className="py-2.5 px-3.5 text-slate-800 max-w-[280px] truncate">
                               {rec.concepto || rec.glosa || rec.tipo || t.common.noData}
                             </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                            <td className="py-2.5 px-3.5 text-right tabular-nums text-slate-900 font-medium whitespace-nowrap">
                               {formatAmount(rec.montoBs ?? rec.baseBs, lang)}
                             </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-800 whitespace-nowrap">
+                            <td className="py-2.5 px-3.5 text-right tabular-nums text-[#006B52] whitespace-nowrap">
                               {formatAmount(rec.montoUsd ?? rec.baseUsd, lang)}
                             </td>
                           </tr>
@@ -1453,300 +1352,356 @@ export const IglesiaView: React.FC<IglesiaViewProps> = ({
                   </table>
                 </StickyTableContainer>
               </div>
+
+              {/* Mobile Compact Cards (Zero Horizontal Scroll) */}
+              <div className="md:hidden rounded-[20px] ck-surface divide-y divide-slate-100 overflow-hidden">
+                {visibleRecords.map((rec, idx) => {
+                  const catKey = rec.categoria || 'otro';
+                  return (
+                    <div key={`m-rec-${rec.id || idx}-${idx}`} className="p-3.5 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="tabular-nums text-slate-500">
+                          {formatDateDisplay(rec.fecha)}
+                        </span>
+                        <span className="font-semibold text-[#B26E06] truncate">
+                          {t.iglesia.categorias[catKey] ?? t.iglesia.categorias.otro}
+                          {rec.gestionOrigen ? ` (${rec.gestionOrigen})` : ''}
+                        </span>
+                      </div>
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-medium text-slate-900 break-words flex-1">
+                          {rec.concepto || rec.glosa || rec.tipo || t.common.noData}
+                        </p>
+                        <div className="text-right shrink-0">
+                          <p className="text-xs font-bold tabular-nums text-slate-900">
+                            {formatAmount(rec.montoBs ?? rec.baseBs, lang)} Bs
+                          </p>
+                          <p className="text-[11px] tabular-nums text-[#006B52]">
+                            {formatAmount(rec.montoUsd ?? rec.baseUsd, lang)} USD
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </section>
           )}
         </>
       )}
 
-      {payModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => {
-            if (!paying) setPayModalOpen(false);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-t-[20px] sm:rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden pb-safe"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <h2 className="text-sm font-bold text-slate-900">
-                {payMode === 'current'
-                  ? t.iglesia.modalTitleCurrent
-                  : t.iglesia.modalTitleObligation}
-              </h2>
+      {/* Payment Modal — Modern CONTA KLASSEN iOS 27 / macOS styling */}
+      <AdaptiveModal
+        open={payModalOpen}
+        onClose={() => {
+          if (!paying) setPayModalOpen(false);
+        }}
+        disableClose={paying}
+        headerIcon={<LiquidGlassIcon icon={Banknote} tone="emerald" size="md" />}
+        title={t.iglesia.modalTitle}
+        headerTitleExtra={
+          <InfoIconButton
+            title={t.iglesia.infoPagoTitle}
+            description={payMode === 'current' ? t.iglesia.modalHintCurrent : t.iglesia.modalHint}
+          />
+        }
+        maxWidthClass="sm:max-w-lg"
+        footerClassName={
+          isMobile
+            ? 'px-4 py-3 border-t border-slate-200/80 bg-[#F7FAF8] shrink-0'
+            : undefined
+        }
+        footer={
+          isMobile ? (
+            <button
+              type="submit"
+              form="iglesia-pay-form"
+              disabled={paying || (payMode === 'current' && !iglesiaExpenseAccount)}
+              className="w-full rounded-xl bg-[#009B70] px-4 min-h-[44px] text-[14px] font-semibold text-white hover:bg-[#006B52] disabled:opacity-50 cursor-pointer transition-colors"
+            >
+              {paying
+                ? t.iglesia.pagando
+                : payPreviewWarnings.length > 0
+                  ? t.forms.confirmarConAdvertencias
+                  : t.iglesia.confirmarPago}
+            </button>
+          ) : (
+            <>
               <button
                 type="button"
                 disabled={paying}
                 onClick={() => setPayModalOpen(false)}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-                aria-label={t.pwa.close}
+                className="rounded-xl border border-slate-200 bg-white px-4 min-h-[38px] text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
-                <X className="h-4 w-4" />
+                {t.forms.cancelar}
+              </button>
+              <button
+                type="submit"
+                form="iglesia-pay-form"
+                disabled={paying || (payMode === 'current' && !iglesiaExpenseAccount)}
+                className="rounded-xl bg-[#009B70] px-4 min-h-[38px] text-xs font-semibold text-white hover:bg-[#006B52] disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                {paying
+                  ? t.iglesia.pagando
+                  : payPreviewWarnings.length > 0
+                    ? t.forms.confirmarConAdvertencias
+                    : t.iglesia.confirmarPago}
+              </button>
+            </>
+          )
+        }
+      >
+        <form
+          id="iglesia-pay-form"
+          onSubmit={(e) => void handleSubmitPay(e)}
+          className="space-y-3.5"
+        >
+          {/* Destination selector */}
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.iglesia.tipoPago}
+            </label>
+            <div className="grid grid-cols-2 rounded-xl border border-slate-200/90 bg-[#E8EEEC] p-0.5 gap-0.5">
+              <button
+                type="button"
+                disabled={paying || !hasCurrentGestionPending}
+                onClick={() => handleChangePayMode('current')}
+                className={`rounded-[9px] py-2 px-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  payMode === 'current'
+                    ? 'bg-white text-[#006B52] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t.iglesia.pagarGestionActual}
+              </button>
+              <button
+                type="button"
+                disabled={paying || !hasPriorObligations}
+                onClick={() => handleChangePayMode('obligations')}
+                className={`rounded-[9px] py-2 px-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  payMode === 'obligations'
+                    ? 'bg-white text-[#006B52] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t.iglesia.gestionesAnteriores}
               </button>
             </div>
+          </div>
 
-            <form
-              onSubmit={(e) => void handleSubmitPay(e)}
-              className="p-4 space-y-3.5 max-h-[82vh] overflow-y-auto"
-            >
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  {t.iglesia.tipoPago}
-                </label>
-                <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-0.5 gap-0.5">
-                  <button
-                    type="button"
-                    disabled={paying || !hasCurrentGestionPending}
-                    onClick={() => handleChangePayMode('current')}
-                    className={`rounded-md py-1.5 px-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                      payMode === 'current'
-                        ? 'bg-emerald-600 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {t.iglesia.pagarGestionActual}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={paying || !hasPriorObligations}
-                    onClick={() => handleChangePayMode('obligations')}
-                    className={`rounded-md py-1.5 px-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                      payMode === 'obligations'
-                        ? 'bg-emerald-600 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {t.iglesia.pagarObligacionAnterior}
-                  </button>
-                </div>
+          {/* Selected Target Gestion / Obligation + Pending Balance */}
+          {payMode === 'current' ? (
+            <div className="rounded-xl border border-[#E89B19]/35 bg-[#FFF9EE]/80 px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-[#B26E06]">
+                  {operationalGestionLabel
+                    ? t.iglesia.pendienteGestionAnio.replace('{anio}', operationalGestionLabel)
+                    : t.iglesia.pagarGestionActual}
+                </p>
+                <p
+                  className={`text-xs mt-0.5 truncate ${
+                    iglesiaExpenseAccount
+                      ? 'font-semibold text-slate-900'
+                      : 'font-semibold text-[#DC4545]'
+                  }`}
+                >
+                  {iglesiaExpenseAccount
+                    ? getAccountDisplayName(iglesiaExpenseAccount, lang)
+                    : t.iglesia.errCuentaIglesiaNoEncontrada}
+                </p>
               </div>
-
-              <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                <Info className="h-3.5 w-3.5 text-emerald-700 shrink-0 mt-0.5" />
-                <span>
-                  {payMode === 'current' ? t.iglesia.modalHintCurrent : t.iglesia.modalHint}
-                </span>
-              </div>
-
-              {payMode === 'current' ? (
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 space-y-1">
-                  <p className="text-[11px] font-semibold text-slate-600">
-                    {t.iglesia.cuentaGastoIglesia}
+              <div className="text-right shrink-0">
+                <p className="text-sm font-bold tabular-nums text-[#B26E06]">
+                  {formatAmount(currentPendingBs, lang)} Bs
+                </p>
+                {payTcNum && payTcNum > 0 && (
+                  <p className="text-[11px] font-semibold tabular-nums text-[#006B52]">
+                    {formatAmount(round2(currentPendingBs / payTcNum), lang)} USD
                   </p>
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span
-                      className={
-                        iglesiaExpenseAccount
-                          ? 'font-medium text-slate-900 truncate'
-                          : 'font-medium text-rose-700'
-                      }
-                    >
-                      {iglesiaExpenseAccount
-                        ? getAccountDisplayName(iglesiaExpenseAccount, lang)
-                        : t.iglesia.errCuentaIglesiaNoEncontrada}
-                    </span>
-                    <span className="font-mono tabular-nums font-semibold text-emerald-800 shrink-0">
-                      {formatAmount(currentPendingBs, lang)} Bs
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    {t.iglesia.obligacionLabel}
-                  </label>
-                  <select
-                    value={selectedObligationId}
-                    onChange={(e) => handleChangeObligation(e.target.value)}
-                    disabled={paying}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-                  >
-                    {payableObligations.map((obl) => {
-                      const key = getObligationKey(obl);
-                      return (
-                        <option key={key} value={key}>
-                          {formatObligationLabel(obl, obl.id)} —{' '}
-                          {formatAmount(obl.pendienteBs ?? obl.montoBs, lang)} Bs
-                        </option>
-                      );
-                    })}
-                  </select>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {t.iglesia.obligacionLabel}
+                </label>
+                <select
+                  value={selectedObligationId}
+                  onChange={(e) => handleChangeObligation(e.target.value)}
+                  disabled={paying}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-slate-900 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
+                >
+                  {payableObligations.map((obl) => {
+                    const key = getObligationKey(obl);
+                    return (
+                      <option key={key} value={key}>
+                        {formatObligationLabel(obl, obl.id)} —{' '}
+                        {formatAmount(obl.pendienteBs ?? obl.montoBs, lang)} Bs
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              {selectedPayObligation && (
+                <div className="rounded-xl border border-[#E89B19]/35 bg-[#FFF9EE]/80 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-700 truncate">
+                    {formatObligationLabel(selectedPayObligation, selectedPayObligation.id)}
+                  </span>
+                  <span className="font-bold tabular-nums text-[#B26E06] shrink-0">
+                    {t.iglesia.pendiente}:{' '}
+                    {formatAmount(selectedPayObligation.pendienteBs ?? selectedPayObligation.montoBs, lang)} Bs
+                  </span>
                 </div>
               )}
+            </div>
+          )}
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    {t.forms.fecha}
-                  </label>
-                  <input
-                    type="date"
-                    value={payFecha}
-                    onChange={(e) => setPayFecha(e.target.value)}
-                    disabled={paying}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    {t.forms.tc}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={payTcText}
-                    onChange={(e) => setPayTcText(e.target.value)}
-                    onBlur={() => {
-                      const parsed = toNullableNumber(payTcText);
-                      if (parsed !== null && parsed > 0) {
-                        setPayTcText(formatRateInput(parsed));
-                      }
-                    }}
-                    disabled={paying}
-                    placeholder="0,00"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  {t.iglesia.cuentaPago}
-                </label>
-                <AccountCombobox
-                  accounts={paymentAccounts}
-                  value={payCuentaId}
-                  onChange={(id, acc) => {
-                    setPayCuentaId(id);
-                    if (acc?.moneda) {
-                      const nextCur: CurrencyCode =
-                        acc.moneda.toUpperCase() === 'USD' ? 'USD' : 'Bs';
-                      handleChangePayMoneda(nextCur);
-                    }
-                  }}
-                  prioritizeDisponibilidad
-                  hideCode
-                  disabled={paying}
-                />
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    {t.forms.moneda}
-                  </label>
-                  <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-                    {(['Bs', 'USD'] as CurrencyCode[]).map((cur) => (
-                      <button
-                        key={cur}
-                        type="button"
-                        disabled={paying}
-                        onClick={() => handleChangePayMoneda(cur)}
-                        className={`rounded-md py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                          payMoneda === cur
-                            ? 'bg-emerald-600 text-white'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {cur}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="col-span-2">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    {t.forms.importe} ({payMoneda})
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={payImporteText}
-                    onChange={(e) => {
-                      setPayImporteText(e.target.value);
-                      if (payError) setPayError(null);
-                    }}
-                    onBlur={() => {
-                      const parsed = toNullableNumber(payImporteText);
-                      if (parsed !== null && parsed > 0) {
-                        setPayImporteText(formatMonetaryInput(parsed));
-                      }
-                    }}
-                    disabled={paying}
-                    placeholder="0,00"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none"
-                  />
-                  {payEquivalentText && (
-                    <p className="mt-1 text-[11px] font-mono tabular-nums text-slate-500">
-                      {t.forms.equivalente}: {payEquivalentText}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  {t.iglesia.glosaOpcional}
-                </label>
-                <input
-                  type="text"
-                  value={payGlosa}
-                  onChange={(e) => setPayGlosa(e.target.value)}
-                  disabled={paying}
-                  placeholder={
-                    payMode === 'current'
-                      ? t.iglesia.pagoGestionActualGlosa
-                      : t.forms.glosa1Placeholder
+          {/* Compact Fecha + TC on desktop, 2-col on mobile */}
+          <div className="grid grid-cols-2 gap-3 sm:flex sm:items-end sm:gap-3">
+            <div className="sm:w-[162px]">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                {t.forms.fecha}
+              </label>
+              <input
+                type="date"
+                value={payFecha}
+                onChange={(e) => setPayFecha(e.target.value)}
+                disabled={paying}
+                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs tabular-nums text-slate-900 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
+              />
+            </div>
+            <div className="sm:w-[112px]">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                {t.forms.tc}
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={payTcText}
+                onChange={(e) => setPayTcText(e.target.value)}
+                onBlur={() => {
+                  const parsed = toNullableNumber(payTcText);
+                  if (parsed !== null && parsed > 0) {
+                    setPayTcText(formatRateInput(parsed));
                   }
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
+                }}
+                disabled={paying}
+                placeholder="0,00"
+                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs font-semibold tabular-nums text-right text-slate-900 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
+              />
+            </div>
+          </div>
 
-              {payPreviewWarnings.length > 0 && (
-                <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 space-y-1">
-                  <div className="flex items-center gap-1.5 font-semibold">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                    <span>{t.forms.advertenciasServidor}</span>
-                  </div>
-                  <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
-                    {payPreviewWarnings.map((w, i) => (
-                      <li key={i}>{w}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.iglesia.cuentaPago}
+            </label>
+            <AccountCombobox
+              accounts={paymentAccounts}
+              value={payCuentaId}
+              onChange={(id, acc) => {
+                setPayCuentaId(id);
+                if (acc?.moneda) {
+                  const nextCur: CurrencyCode =
+                    acc.moneda.toUpperCase() === 'USD' ? 'USD' : 'Bs';
+                  handleChangePayMoneda(nextCur);
+                }
+              }}
+              prioritizeDisponibilidad
+              hideCode
+              disabled={paying}
+            />
+          </div>
 
-              {payError && (
-                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                  {payError}
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                {t.forms.moneda}
+              </label>
+              <SegmentedControl<CurrencyCode>
+                value={payMoneda}
+                onChange={handleChangePayMoneda}
+                disabled={paying}
+                fullWidth
+                size="sm"
+                options={[
+                  { value: 'Bs', label: 'Bs' },
+                  { value: 'USD', label: 'USD' },
+                ]}
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                {t.forms.importe} ({payMoneda})
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={payImporteText}
+                onChange={(e) => {
+                  setPayImporteText(e.target.value);
+                  if (payError) setPayError(null);
+                }}
+                onBlur={() => {
+                  const parsed = toNullableNumber(payImporteText);
+                  if (parsed !== null && parsed > 0) {
+                    setPayImporteText(formatMonetaryInput(parsed));
+                  }
+                }}
+                disabled={paying}
+                placeholder="0,00"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[38px] text-xs font-semibold tabular-nums text-right text-slate-900 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
+              />
+              {payEquivalentText && (
+                <p className="mt-1 text-[11px] font-medium tabular-nums text-[#006B52] text-right">
+                  {t.forms.equivalente}: {payEquivalentText}
                 </p>
               )}
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  disabled={paying}
-                  onClick={() => setPayModalOpen(false)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  {t.forms.cancelar}
-                </button>
-                <button
-                  type="submit"
-                  disabled={paying || (payMode === 'current' && !iglesiaExpenseAccount)}
-                  className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-                >
-                  {paying
-                    ? t.iglesia.pagando
-                    : payPreviewWarnings.length > 0
-                      ? t.forms.confirmarConAdvertencias
-                      : t.iglesia.confirmarPago}
-                </button>
-              </div>
-            </form>
+            </div>
           </div>
-        </div>
-      )}
+
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.iglesia.glosaOpcional}
+            </label>
+            <input
+              type="text"
+              value={payGlosa}
+              onChange={(e) => setPayGlosa(e.target.value)}
+              disabled={paying}
+              placeholder={
+                payMode === 'current'
+                  ? t.iglesia.pagoGestionActualGlosa
+                  : t.forms.glosa1Placeholder
+              }
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[38px] text-xs text-slate-900 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none"
+            />
+          </div>
+
+          {payPreviewWarnings.length > 0 && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#E89B19]" />
+                <span>{t.forms.advertenciasServidor}</span>
+              </div>
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                {payPreviewWarnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {payError && (
+            <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {payError}
+            </p>
+          )}
+        </form>
+      </AdaptiveModal>
     </div>
   );
 };

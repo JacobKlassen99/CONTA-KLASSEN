@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, Eye, EyeOff, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, Eye, EyeOff, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useI18n } from '../i18n/I18nContext';
 import { BrandLogo } from './BrandLogo';
+import { LanguageFlag } from './ui/AppleUI';
 
 export interface BackendHealthState {
   checked: boolean;
@@ -66,56 +67,63 @@ export const PinLoginScreen: React.FC<PinLoginScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50/60 flex flex-col justify-between px-4 py-6 sm:px-6">
-      {/* Top minimal bar with Brand and ES/DE language switch */}
-      <header className="w-full max-w-5xl mx-auto flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5 min-w-0">
+    <div className="h-dvh overflow-y-auto overscroll-y-contain bg-[#F3F6F5] flex flex-col justify-between px-4 py-5 sm:px-6 pt-safe pb-safe">
+      {/* Top minimal bar with Brand and Flag language switch */}
+      <header className="w-full max-w-5xl mx-auto flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 min-w-0">
           <BrandLogo size="sm" />
-          <span className="text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap">
+          <span className="text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap truncate">
             {t.appName}
           </span>
         </div>
-        <div className="inline-flex items-center rounded-xl border border-slate-200/90 bg-white p-0.5 text-xs shrink-0">
-          <button
-            type="button"
-            onClick={() => setLang('es')}
-            className={`px-3 py-1.5 rounded-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              lang === 'es' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            ES
-          </button>
-          <button
-            type="button"
-            onClick={() => setLang('de')}
-            className={`px-3 py-1.5 rounded-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              lang === 'de' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            DE
-          </button>
+        <div className="inline-flex items-center rounded-[12px] border border-slate-200/90 bg-white/95 p-0.5 text-xs shrink-0 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          {(
+            [
+              { code: 'es' as const, label: t.ajustes.espanol },
+              { code: 'de' as const, label: t.ajustes.aleman },
+            ] as const
+          ).map((opt) => {
+            const active = lang === opt.code;
+            return (
+              <button
+                key={opt.code}
+                type="button"
+                onClick={() => setLang(opt.code)}
+                aria-pressed={active}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[32px] rounded-[9px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-[#E5F5ED] text-[#006B52]'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                }`}
+              >
+                <LanguageFlag lang={opt.code} size="sm" />
+                <span className="hidden min-[370px]:inline">{opt.label}</span>
+                {active && <Check className="h-3.5 w-3.5 text-[#009B70] stroke-[2.6] shrink-0" />}
+              </button>
+            );
+          })}
         </div>
       </header>
 
       {/* Compact minimalist iOS-style PIN card */}
-      <main className="w-full max-w-[360px] mx-auto my-auto py-8">
+      <main className="w-full max-w-[368px] mx-auto my-auto py-8">
         <div className="flex flex-col items-center text-center mb-6">
           <BrandLogo size="lg" />
-          <h1 className="mt-4 text-xl font-bold tracking-tight text-slate-900">{t.appName}</h1>
-          <p className="mt-1.5 text-xs text-slate-500 max-w-[280px] leading-relaxed">
+          <h1 className="mt-4 text-[22px] font-bold tracking-tight text-slate-900">{t.appName}</h1>
+          <p className="mt-1.5 text-[12.5px] text-slate-500 max-w-[290px] leading-relaxed">
             {t.auth.subtitle}
           </p>
         </div>
 
         <form
           onSubmit={handleSubmit}
-          className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-xs"
+          className="rounded-[24px] ck-surface p-5 sm:p-6"
         >
           <div>
             <label htmlFor="ck-pin-input" className="sr-only">
               {t.auth.title}
             </label>
-            <div className="flex items-center rounded-2xl border border-slate-200 bg-slate-50/80 pl-3.5 pr-1.5 py-1.5 focus-within:border-emerald-600 focus-within:bg-white focus-within:ring-2 focus-within:ring-emerald-600/15 transition-all">
+            <div className="flex items-center rounded-2xl border border-slate-200/90 bg-[#F7FAF8] pl-3.5 pr-1.5 py-1.5 focus-within:border-[#009B70] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#009B70]/15 transition-all">
               <Lock className="h-4 w-4 text-slate-400 shrink-0 mr-2.5" />
               <input
                 ref={inputRef}
@@ -132,7 +140,7 @@ export const PinLoginScreen: React.FC<PinLoginScreenProps> = ({
                   setPin(cleaned);
                 }}
                 placeholder={t.auth.pinPlaceholder}
-                className="w-full min-h-[38px] bg-transparent text-center font-mono text-lg tracking-[0.3em] text-slate-900 placeholder:tracking-normal placeholder:font-sans placeholder:text-sm placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
+                className="w-full min-h-[40px] bg-transparent text-center text-lg font-semibold tabular-nums tracking-[0.28em] text-slate-900 placeholder:tracking-normal placeholder:font-normal placeholder:text-sm placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
                 disabled={formBlocked}
               />
               <button
@@ -151,7 +159,7 @@ export const PinLoginScreen: React.FC<PinLoginScreenProps> = ({
           {error && (
             <div
               role="alert"
-              className="mt-3 rounded-xl border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-700 text-center"
+              className="mt-3 rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3 py-2 text-xs font-medium text-[#B83232] text-center"
             >
               {error}
             </div>
@@ -160,7 +168,7 @@ export const PinLoginScreen: React.FC<PinLoginScreenProps> = ({
           <button
             type="submit"
             disabled={formBlocked || pin.length === 0}
-            className="mt-4 w-full h-11 rounded-2xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+            className="mt-4 w-full min-h-[46px] rounded-2xl bg-[#009B70] text-white text-sm font-semibold hover:bg-[#006B52] active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-[0_6px_16px_-4px_rgba(0,155,112,0.42)] disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed whitespace-nowrap"
           >
             <span>{submitting ? t.auth.verifying : t.auth.submit}</span>
             {!submitting && <ArrowRight className="h-4 w-4" />}
@@ -169,12 +177,12 @@ export const PinLoginScreen: React.FC<PinLoginScreenProps> = ({
 
         {/* Connection / Local vault status */}
         {!isOnline && hasLocalVault ? (
-          <div className="mt-4 flex items-center justify-center gap-2 px-2 text-[11px] text-slate-600 text-center">
-            <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+          <div className="mt-4 flex items-center justify-center gap-2 px-2 text-[11.5px] text-slate-600 text-center">
+            <ShieldCheck className="h-4 w-4 text-[#009B70] shrink-0" />
             <span>{t.auth.offlineVaultReady}</span>
           </div>
         ) : isConfigMissing ? (
-          <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-left">
+          <div className="mt-4 rounded-2xl border border-[#E89B19]/35 bg-[#E89B19]/10 p-4 text-left">
             <p className="text-xs font-semibold text-amber-950">
               {missingApiKey ? t.auth.missingApiKeyTitle : t.auth.missingGasUrlTitle}
             </p>
@@ -185,16 +193,16 @@ export const PinLoginScreen: React.FC<PinLoginScreenProps> = ({
               type="button"
               onClick={onCheckHealth}
               disabled={health.checking}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-50 transition-colors cursor-pointer disabled:opacity-50"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-[#E89B19]/40 bg-white px-3 py-1.5 min-h-[36px] text-xs font-semibold text-amber-950 hover:bg-amber-50 transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${health.checking ? 'animate-spin' : ''}`} />
               <span>{health.checking ? t.auth.verifyingConnection : t.auth.verifyConnection}</span>
             </button>
           </div>
         ) : (
-          <div className="mt-4 flex items-center justify-between gap-2 px-1 text-[11px] text-slate-500">
+          <div className="mt-4 flex items-center justify-between gap-2 px-1 text-[11.5px] text-slate-500">
             <div className="flex items-center gap-1.5 min-w-0">
-              {health.ok && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />}
+              {health.ok && <CheckCircle2 className="h-3.5 w-3.5 text-[#009B70] shrink-0" />}
               <span className="truncate">
                 {health.checking
                   ? t.auth.verifyingConnection
@@ -207,7 +215,7 @@ export const PinLoginScreen: React.FC<PinLoginScreenProps> = ({
               type="button"
               onClick={onCheckHealth}
               disabled={health.checking}
-              className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:text-emerald-800 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 -mr-2 min-h-[34px] font-semibold text-[#006B52] hover:bg-[#E5F5ED]/70 hover:text-[#009B70] whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${health.checking ? 'animate-spin' : ''}`} />
               <span>{t.auth.verifyConnection}</span>

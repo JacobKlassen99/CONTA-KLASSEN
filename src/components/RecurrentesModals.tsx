@@ -6,8 +6,8 @@ import {
   RefreshCw,
   Star,
   Trash2,
-  X,
 } from 'lucide-react';
+import { AdaptiveModal } from './ui/AppleUI';
 import { useI18n } from '../i18n/I18nContext';
 import { formatMonetaryInput, formatRateInput } from '../local/historicoHelpers';
 import {
@@ -338,6 +338,12 @@ const MovementDatosFields: React.FC<MovementDatosFieldsProps> = ({
   }, [editor.tipo, builtLines, tcNum]);
 
   const tipoOptions: AsientoTipo[] = ['INGRESO', 'GASTO', 'TRASPASO', 'MANUAL'];
+  const tipoActiveClass: Record<AsientoTipo, string> = {
+    INGRESO: 'border-[#009B70] bg-[#009B70] text-white',
+    GASTO: 'border-[#DC4545] bg-[#DC4545] text-white',
+    TRASPASO: 'border-[#2476D2] bg-[#2476D2] text-white',
+    MANUAL: 'border-[#6462A6] bg-[#6462A6] text-white',
+  };
 
   return (
     <div className="space-y-3">
@@ -361,10 +367,10 @@ const MovementDatosFields: React.FC<MovementDatosFieldsProps> = ({
                     counterAccountId: '',
                   }))
                 }
-                className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                className={`rounded-xl border px-2.5 min-h-[38px] text-xs font-semibold transition-colors cursor-pointer ${
                   active
-                    ? 'border-emerald-600 bg-emerald-600 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-400'
+                    ? tipoActiveClass[tp]
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
                 }`}
               >
                 {t.recurrentes.tipos[tp]}
@@ -619,7 +625,7 @@ const MovementDatosFields: React.FC<MovementDatosFieldsProps> = ({
                   />
 
                   <div className="grid grid-cols-12 gap-2 items-center">
-                    <div className="col-span-4 grid grid-cols-2 rounded-lg border border-slate-200 bg-white p-0.5 min-h-[34px]">
+                    <div className="col-span-4 grid grid-cols-2 rounded-xl border border-slate-200 bg-white p-0.5 min-h-[36px]">
                       {(['debe', 'haber'] as const).map((side) => (
                         <button
                           key={side}
@@ -632,9 +638,11 @@ const MovementDatosFields: React.FC<MovementDatosFieldsProps> = ({
                               ),
                             }))
                           }
-                          className={`rounded text-[11px] font-semibold cursor-pointer ${
+                          className={`rounded-lg text-[11px] font-semibold cursor-pointer ${
                             row.lado === side
-                              ? 'bg-emerald-600 text-white'
+                              ? side === 'debe'
+                                ? 'bg-slate-800 text-white'
+                                : 'bg-[#1E5CA8] text-white'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
@@ -739,24 +747,37 @@ const MovementDatosFields: React.FC<MovementDatosFieldsProps> = ({
             })}
           </div>
 
-          {manualBalance && (
-            <div
-              className={`rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
-                manualBalance.ok
-                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                  : 'border-amber-200 bg-amber-50/70 text-amber-900'
-              }`}
-            >
-              <span className="font-medium">
-                {manualBalance.ok
-                  ? t.forms.equilibradoBs
-                  : `${t.forms.desequilibradoBs}: ${formatAmount(Math.abs(manualBalance.diffBs), lang)} Bs`}
-              </span>
-              <span className="font-mono text-[11px] tabular-nums">
-                {formatAmount(manualBalance.totalDebeBs, lang)} / {formatAmount(manualBalance.totalHaberBs, lang)} Bs
-              </span>
-            </div>
-          )}
+          {manualBalance && (() => {
+            const state: 'balanced' | 'unbalanced' | 'incomplete' = manualBalance.ok
+              ? 'balanced'
+              : builtLines.length >= 2 &&
+                  (manualBalance.totalDebeBs > 0 || manualBalance.totalHaberBs > 0) &&
+                  Math.abs(manualBalance.diffBs) > 0.01
+                ? 'unbalanced'
+                : 'incomplete';
+            return (
+              <div
+                className={`rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  state === 'balanced'
+                    ? 'border-[#009B70]/25 bg-[#E5F5ED]/75 text-[#006B52]'
+                    : state === 'unbalanced'
+                      ? 'border-amber-200 bg-amber-50/80 text-amber-950'
+                      : 'border-slate-200/90 bg-slate-50/90 text-slate-600'
+                }`}
+              >
+                <span className="font-medium">
+                  {state === 'balanced'
+                    ? t.forms.asientoCuadrado
+                    : state === 'unbalanced'
+                      ? `${t.forms.desequilibradoBs}: ${formatAmount(Math.abs(manualBalance.diffBs), lang)} Bs`
+                      : t.forms.pendienteCompletar}
+                </span>
+                <span className="font-mono text-[11px] tabular-nums">
+                  {formatAmount(manualBalance.totalDebeBs, lang)} / {formatAmount(manualBalance.totalHaberBs, lang)} Bs
+                </span>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>
@@ -865,94 +886,80 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div className="w-full sm:max-w-xl bg-white border border-slate-200 shadow-xl flex flex-col max-h-[94vh] rounded-t-2xl sm:rounded-2xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
-          <h2 className="text-sm sm:text-base font-bold text-slate-900">
-            {template ? t.recurrentes.editarPlantilla : t.recurrentes.nuevaPlantilla}
-          </h2>
+    <AdaptiveModal
+      open
+      onClose={onClose}
+      disableClose={saving}
+      maxWidthClass="sm:max-w-xl"
+      title={template ? t.recurrentes.editarPlantilla : t.recurrentes.nuevaPlantilla}
+      footer={
+        <>
           <button
             type="button"
             onClick={onClose}
-            aria-label={t.recurrentes.cerrar}
-            className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            disabled={saving}
+            className="rounded-xl border border-slate-200 bg-white px-3.5 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
           >
-            <X className="h-4 w-4" />
+            {t.recurrentes.cancelar}
           </button>
+          <button
+            type="submit"
+            form="ck-template-form"
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#6462A6] px-4 min-h-[40px] sm:min-h-[38px] text-xs font-semibold text-white hover:bg-[#4E4C8A] disabled:opacity-50 cursor-pointer"
+          >
+            {saving && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+            <span>{saving ? t.recurrentes.guardando : t.recurrentes.guardar}</span>
+          </button>
+        </>
+      }
+    >
+      <form id="ck-template-form" onSubmit={handleSubmit} className="space-y-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+          <div className="sm:col-span-8">
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.forms.nombrePlantilla}
+            </label>
+            <input
+              type="text"
+              required
+              value={nombre}
+              onChange={(e) => setNombre(e.target.value)}
+              placeholder={t.forms.nombrePlantillaPlaceholder}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[38px] text-xs text-slate-900 focus:border-[#6462A6] focus:ring-2 focus:ring-[#6462A6]/15 focus:outline-none"
+            />
+          </div>
+
+          <label className="sm:col-span-4 inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-[#F7FAF8] px-3 py-2 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={favorito}
+              onChange={(e) => setFavorito(e.target.checked)}
+              className="rounded border-slate-300 accent-[#6462A6]"
+            />
+            <Star className={`h-3.5 w-3.5 ${favorito ? 'text-[#E89B19] fill-[#E89B19]' : 'text-slate-400'}`} />
+            <span>{t.recurrentes.favorita}</span>
+          </label>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3.5">
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-              <div className="sm:col-span-8">
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  {t.forms.nombrePlantilla}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={nombre}
-                  onChange={(e) => setNombre(e.target.value)}
-                  placeholder={t.forms.nombrePlantillaPlaceholder}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
+        <MovementDatosFields
+          editor={editor}
+          onChange={setEditor}
+          accounts={accounts}
+          tcNum={effectiveTc}
+        />
 
-              <label className="sm:col-span-4 inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 min-h-[38px] text-xs font-medium text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={favorito}
-                  onChange={(e) => setFavorito(e.target.checked)}
-                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
-                />
-                <Star className={`h-3.5 w-3.5 ${favorito ? 'text-amber-500 fill-amber-400' : 'text-slate-400'}`} />
-                <span>{t.recurrentes.favorita}</span>
-              </label>
-            </div>
-
-            <MovementDatosFields
-              editor={editor}
-              onChange={setEditor}
-              accounts={accounts}
-              tcNum={effectiveTc}
-            />
-
-            {error && (
-              <div
-                role="alert"
-                className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 flex items-start gap-2"
-              >
-                <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                <span>{error}</span>
-              </div>
-            )}
+        {error && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3.5 py-2.5 text-xs text-[#B83232] flex items-start gap-2"
+          >
+            <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+            <span>{error}</span>
           </div>
-
-          <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
-            >
-              {t.recurrentes.cancelar}
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-            >
-              {saving && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-              <span>{saving ? t.recurrentes.guardando : t.recurrentes.guardar}</span>
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        )}
+      </form>
+    </AdaptiveModal>
   );
 };
 
@@ -1199,224 +1206,209 @@ export const ProgramadoModal: React.FC<ProgramadoModalProps> = ({
   const customUnits: CustomFrequencyUnit[] = ['SEMANAL', 'MENSUAL', 'ANUAL'];
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div className="w-full sm:max-w-xl bg-white border border-slate-200 shadow-xl flex flex-col max-h-[94vh] rounded-t-2xl sm:rounded-2xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
-          <h2 className="text-sm sm:text-base font-bold text-slate-900">
-            {isEdit ? t.recurrentes.editarProgramacion : t.recurrentes.nuevaProgramacion}
-          </h2>
+    <AdaptiveModal
+      open
+      onClose={onClose}
+      disableClose={saving}
+      maxWidthClass="sm:max-w-xl"
+      title={isEdit ? t.recurrentes.editarProgramacion : t.recurrentes.nuevaProgramacion}
+      footer={
+        <>
           <button
             type="button"
             onClick={onClose}
             disabled={saving}
-            aria-label={t.recurrentes.cerrar}
-            className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-40"
+            className="rounded-xl border border-slate-200 bg-white px-3.5 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
           >
-            <X className="h-4 w-4" />
+            {t.recurrentes.cancelar}
           </button>
+          <button
+            type="submit"
+            form="ck-programado-form"
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#6462A6] px-4 min-h-[40px] sm:min-h-[38px] text-xs font-semibold text-white hover:bg-[#4E4C8A] disabled:opacity-50 cursor-pointer"
+          >
+            {saving && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+            <span>
+              {saving
+                ? isEdit
+                  ? t.recurrentes.guardando
+                  : t.recurrentes.creando
+                : isEdit
+                  ? t.recurrentes.guardarCambios
+                  : t.recurrentes.guardar}
+            </span>
+          </button>
+        </>
+      }
+    >
+      <form id="ck-programado-form" onSubmit={handleSubmit} className="space-y-3.5">
+        <div>
+          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+            {t.recurrentes.nombre}
+          </label>
+          <input
+            type="text"
+            required
+            value={nombre}
+            onChange={(e) => setNombre(e.target.value)}
+            placeholder={t.forms.nombrePlantillaPlaceholder}
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[38px] text-xs text-slate-900 focus:border-[#6462A6] focus:ring-2 focus:ring-[#6462A6]/15 focus:outline-none"
+          />
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3.5">
+        <MovementDatosFields
+          editor={editor}
+          onChange={setEditor}
+          accounts={accounts}
+          tcNum={effectiveTc}
+        />
+
+        {/* Schedule fields */}
+        <div className="rounded-xl border border-slate-200/90 bg-[#F7FAF8] p-3 space-y-3">
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+              <span className="text-[11px] font-semibold text-slate-600">
+                {t.recurrentes.frecuencia}
+              </span>
+              <span className="text-[11px] font-semibold text-[#4E4C8A]">
+                {frequencySummary}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {presetFrequencies.map((freq) => {
+                const active = freqMode === freq;
+                return (
+                  <button
+                    key={freq}
+                    type="button"
+                    onClick={() => handleSelectFreqMode(freq)}
+                    className={`rounded-xl border px-2.5 min-h-[38px] text-xs font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#6462A6] bg-[#6462A6] text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-[#6462A6]/50'
+                    }`}
+                  >
+                    {t.recurrentes.frecuencias[freq]}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => handleSelectFreqMode('PERSONALIZADA')}
+                className={`rounded-xl border px-2.5 min-h-[38px] text-xs font-semibold transition-colors cursor-pointer ${
+                  freqMode === 'PERSONALIZADA'
+                    ? 'border-[#6462A6] bg-[#6462A6] text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-[#6462A6]/50'
+                }`}
+              >
+                {t.recurrentes.personalizada}
+              </button>
+            </div>
+          </div>
+
+          {freqMode === 'PERSONALIZADA' && (
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {t.recurrentes.cadaLabel} / {t.recurrentes.intervalo}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  required
+                  value={intervaloText}
+                  onChange={(e) => setIntervaloText(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs tabular-nums text-right text-slate-900 focus:border-[#6462A6] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {t.recurrentes.unidadLabel}
+                </label>
+                <select
+                  value={customUnit}
+                  onChange={(e) => setCustomUnit(e.target.value as CustomFrequencyUnit)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-medium text-slate-900 focus:border-[#6462A6] focus:outline-none"
+                >
+                  {customUnits.map((u) => (
+                    <option key={u} value={u}>
+                      {t.recurrentes.unidadesPlural[u]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                {t.recurrentes.nombre}
+                {t.recurrentes.fechaInicio}
               </label>
               <input
-                type="text"
+                type="date"
                 required
-                value={nombre}
-                onChange={(e) => setNombre(e.target.value)}
-                placeholder={t.forms.nombrePlantillaPlaceholder}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                value={fechaInicio}
+                onChange={(e) => setFechaInicio(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs tabular-nums text-slate-900 focus:border-[#6462A6] focus:outline-none"
               />
             </div>
 
-            <MovementDatosFields
-              editor={editor}
-              onChange={setEditor}
-              accounts={accounts}
-              tcNum={effectiveTc}
-            />
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                {t.recurrentes.fechaFin}
+              </label>
+              <input
+                type="date"
+                value={fechaFin}
+                onChange={(e) => setFechaFin(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs tabular-nums text-slate-900 focus:border-[#6462A6] focus:outline-none"
+              />
+            </div>
+          </div>
 
-            {/* Schedule fields */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
-                  <span className="text-[11px] font-semibold text-slate-600">
-                    {t.recurrentes.frecuencia}
-                  </span>
-                  <span className="text-[11px] font-medium text-emerald-700">
-                    {frequencySummary}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                  {presetFrequencies.map((freq) => {
-                    const active = freqMode === freq;
-                    return (
-                      <button
-                        key={freq}
-                        type="button"
-                        onClick={() => handleSelectFreqMode(freq)}
-                        className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                          active
-                            ? 'border-emerald-600 bg-emerald-600 text-white'
-                            : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-400'
-                        }`}
-                      >
-                        {t.recurrentes.frecuencias[freq]}
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => handleSelectFreqMode('PERSONALIZADA')}
-                    className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                      freqMode === 'PERSONALIZADA'
-                        ? 'border-emerald-600 bg-emerald-600 text-white'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-400'
+          {previewDates.length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-slate-700">
+                  {t.recurrentes.proximasFechasPreview}:
+                </span>
+                {previewDates.map((d, idx) => (
+                  <span
+                    key={d}
+                    className={`rounded-lg border px-2 py-0.5 tabular-nums text-[10.5px] ${
+                      idx === 0
+                        ? 'border-[#6462A6]/35 bg-[#EEEDF7] font-semibold text-[#4E4C8A]'
+                        : 'border-slate-200 bg-white text-slate-700'
                     }`}
                   >
-                    {t.recurrentes.personalizada}
-                  </button>
-                </div>
+                    {idx === 0 ? `${t.recurrentes.proximaEjecucionLabel}: ` : ''}
+                    {formatDateDisplay(d)}
+                  </span>
+                ))}
               </div>
-
-              {freqMode === 'PERSONALIZADA' && (
-                <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-white p-2.5">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {t.recurrentes.cadaLabel} / {t.recurrentes.intervalo}
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      step={1}
-                      required
-                      value={intervaloText}
-                      onChange={(e) => setIntervaloText(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs font-mono tabular-nums text-right text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {t.recurrentes.unidadLabel}
-                    </label>
-                    <select
-                      value={customUnit}
-                      onChange={(e) => setCustomUnit(e.target.value as CustomFrequencyUnit)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-medium text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    >
-                      {customUnits.map((u) => (
-                        <option key={u} value={u}>
-                          {t.recurrentes.unidadesPlural[u]}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    {t.recurrentes.fechaInicio}
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={fechaInicio}
-                    onChange={(e) => setFechaInicio(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    {t.recurrentes.fechaFin}
-                  </label>
-                  <input
-                    type="date"
-                    value={fechaFin}
-                    onChange={(e) => setFechaFin(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {previewDates.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-1.5">
-                    <span className="font-semibold text-slate-700">
-                      {t.recurrentes.proximasFechasPreview}:
-                    </span>
-                    {previewDates.map((d, idx) => (
-                      <span
-                        key={d}
-                        className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
-                          idx === 0
-                            ? 'border-emerald-300 bg-emerald-50 font-semibold text-emerald-800'
-                            : 'border-slate-200 bg-white text-slate-700'
-                        }`}
-                      >
-                        {idx === 0 ? `${t.recurrentes.proximaEjecucionLabel}: ` : ''}
-                        {formatDateDisplay(d)}
-                      </span>
-                    ))}
-                  </div>
-                  {isEdit && (
-                    <p className="text-[10px] text-slate-500">
-                      {t.recurrentes.vistaPreviaEdicionHint}
-                    </p>
-                  )}
-                </div>
+              {isEdit && (
+                <p className="text-[10.5px] text-slate-500">
+                  {t.recurrentes.vistaPreviaEdicionHint}
+                </p>
               )}
             </div>
+          )}
+        </div>
 
-            {error && (
-              <div
-                role="alert"
-                className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 flex items-start gap-2"
-              >
-                <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                <span>{error}</span>
-              </div>
-            )}
+        {error && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3.5 py-2.5 text-xs text-[#B83232] flex items-start gap-2"
+          >
+            <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+            <span>{error}</span>
           </div>
-
-          <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
-            >
-              {t.recurrentes.cancelar}
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-            >
-              {saving && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-              <span>
-                {saving
-                  ? isEdit
-                    ? t.recurrentes.guardando
-                    : t.recurrentes.creando
-                  : isEdit
-                    ? t.recurrentes.guardarCambios
-                    : t.recurrentes.guardar}
-              </span>
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        )}
+      </form>
+    </AdaptiveModal>
   );
 };
 
@@ -1575,110 +1567,20 @@ export const PendienteEditModal: React.FC<PendienteEditModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div className="w-full sm:max-w-xl bg-white border border-slate-200 shadow-xl flex flex-col max-h-[94vh] rounded-t-2xl sm:rounded-2xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
-          <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-              {t.recurrentes.editarPendiente}
-            </h2>
-            {item.nombre && (
-              <p className="text-[11px] text-slate-500 truncate">{item.nombre}</p>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t.recurrentes.cerrar}
-            className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3.5">
-          {item.fechaProgramada && (
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 flex items-center justify-between gap-2">
-              <span className="font-medium">{t.recurrentes.fechaProgramada}</span>
-              <span className="font-mono font-semibold text-slate-900">
-                {formatDateDisplay(item.fechaProgramada)}
-              </span>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                {t.recurrentes.fechaContable}
-              </label>
-              <input
-                type="date"
-                required
-                value={fechaContable}
-                onChange={(e) => setFechaContable(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] font-semibold text-slate-600">{t.forms.tc}</label>
-                {defaultTc && defaultTc > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setTcText(formatRateInput(defaultTc))}
-                    className="text-[10px] font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
-                  >
-                    {t.recurrentes.usarTcVigente} ({formatAmount(defaultTc, lang)})
-                  </button>
-                )}
-              </div>
-              <input
-                type="text"
-                inputMode="decimal"
-                required
-                value={tcText}
-                onChange={(e) => setTcText(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-mono tabular-nums text-right text-slate-900 focus:border-emerald-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {closedStatus.closed && (
-            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-              <span>{t.recurrentes.gestionCerradaError}</span>
-            </div>
-          )}
-
-          <MovementDatosFields
-            editor={editor}
-            onChange={setEditor}
-            accounts={accounts}
-            tcNum={tcNum}
-          />
-
-          {error && (
-            <div
-              role="alert"
-              className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 flex items-start gap-2"
-            >
-              <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
-        </div>
-
-        <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-end gap-2 shrink-0">
+    <AdaptiveModal
+      open
+      onClose={onClose}
+      disableClose={saving !== null}
+      maxWidthClass="sm:max-w-xl"
+      title={t.recurrentes.editarPendiente}
+      subtitle={item.nombre || undefined}
+      footer={
+        <div className="w-full flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
             disabled={saving !== null}
-            className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="rounded-xl border border-slate-200 bg-white px-3.5 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
           >
             {t.recurrentes.cancelar}
           </button>
@@ -1686,7 +1588,7 @@ export const PendienteEditModal: React.FC<PendienteEditModalProps> = ({
             type="button"
             onClick={() => void handleSaveChangesOnly()}
             disabled={saving !== null}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#6462A6]/30 bg-[#EEEDF7] px-3.5 min-h-[40px] sm:min-h-[38px] text-xs font-semibold text-[#4E4C8A] hover:bg-[#E2E0F2] disabled:opacity-50 cursor-pointer"
           >
             {saving === 'update' && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
             <span>{saving === 'update' ? t.recurrentes.guardando : t.recurrentes.guardarCambios}</span>
@@ -1695,14 +1597,86 @@ export const PendienteEditModal: React.FC<PendienteEditModalProps> = ({
             type="button"
             onClick={() => void handleSaveAndConfirm()}
             disabled={saving !== null || closedStatus.closed}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#009B70] px-4 min-h-[40px] sm:min-h-[38px] text-xs font-semibold text-white hover:bg-[#006B52] disabled:opacity-50 cursor-pointer"
           >
             {saving === 'confirm' && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
             <span>{saving === 'confirm' ? t.recurrentes.confirmando : t.recurrentes.guardarYConfirmar}</span>
           </button>
         </div>
+      }
+    >
+      <div className="space-y-3.5">
+        {item.fechaProgramada && (
+          <div className="rounded-xl border border-slate-200 bg-[#F7FAF8] px-3 py-2 text-xs text-slate-700 flex items-center justify-between gap-2">
+            <span className="font-medium">{t.recurrentes.fechaProgramada}</span>
+            <span className="font-semibold tabular-nums text-slate-900">
+              {formatDateDisplay(item.fechaProgramada)}
+            </span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-end gap-3">
+          <div className="sm:w-[162px]">
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.recurrentes.fechaContable}
+            </label>
+            <input
+              type="date"
+              required
+              value={fechaContable}
+              onChange={(e) => setFechaContable(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs tabular-nums text-slate-900 focus:border-[#009B70] focus:outline-none"
+            />
+          </div>
+
+          <div className="sm:w-[116px]">
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">{t.forms.tc}</label>
+            <input
+              type="text"
+              inputMode="decimal"
+              required
+              value={tcText}
+              onChange={(e) => setTcText(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs font-semibold tabular-nums text-right text-slate-900 focus:border-[#009B70] focus:outline-none"
+            />
+          </div>
+
+          {defaultTc && defaultTc > 0 && (
+            <button
+              type="button"
+              onClick={() => setTcText(formatRateInput(defaultTc))}
+              className="col-span-2 sm:col-span-1 sm:self-end sm:mb-2 text-left text-[11px] font-semibold text-[#006B52] hover:text-[#009B70] cursor-pointer whitespace-nowrap"
+            >
+              {t.recurrentes.usarTcVigente} ({formatAmount(defaultTc, lang)})
+            </button>
+          )}
+        </div>
+
+        {closedStatus.closed && (
+          <div className="rounded-xl border border-[#E89B19]/35 bg-[#E89B19]/10 px-3.5 py-2.5 text-xs text-amber-950 flex items-start gap-2">
+            <AlertTriangle className="h-4 w-4 text-[#E89B19] shrink-0 mt-0.5" />
+            <span>{t.recurrentes.gestionCerradaError}</span>
+          </div>
+        )}
+
+        <MovementDatosFields
+          editor={editor}
+          onChange={setEditor}
+          accounts={accounts}
+          tcNum={tcNum}
+        />
+
+        {error && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3.5 py-2.5 text-xs text-[#B83232] flex items-start gap-2"
+          >
+            <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
       </div>
-    </div>
+    </AdaptiveModal>
   );
 };
 
@@ -1757,151 +1731,19 @@ export const ConfirmAllModal: React.FC<ConfirmAllModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div className="w-full sm:max-w-lg bg-white border border-slate-200 shadow-xl flex flex-col max-h-[90vh] rounded-t-2xl sm:rounded-2xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex items-center justify-between gap-3">
-          <h2 className="text-sm sm:text-base font-bold text-slate-900">
-            {t.recurrentes.confirmarTodosTitle}
-          </h2>
-          {!running && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t.recurrentes.cerrar}
-              className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
-        </div>
-
-        <div className="p-4 sm:p-5 space-y-3 overflow-y-auto text-xs">
-          <p className="text-slate-600">{t.recurrentes.confirmarTodosDesc}</p>
-
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-600">{t.recurrentes.pendientesTitle}</span>
-              <span className="font-mono font-bold text-slate-900">{eligibleItems.length}</span>
-            </div>
-            {recoverableCount > 0 && (
-              <p className="text-[11px] text-amber-700">
-                {t.recurrentes.confirmandoRecuperable}: {recoverableCount}
-              </p>
-            )}
-            {closedBlockedCount > 0 && (
-              <p className="text-[11px] text-red-700">
-                {t.recurrentes.gestionCerradaShort}: {closedBlockedCount}
-              </p>
-            )}
-          </div>
-
-          {!result && (
-            <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
-              {eligibleItems.slice(0, 30).map((item) => (
-                <div key={item.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="font-medium text-slate-800 truncate">
-                      {item.nombre || item.glosa1 || item.id}
-                    </p>
-                    <p className="text-[11px] text-slate-500 font-mono">
-                      {formatDateDisplay(item.fechaContable || item.fechaProgramada)}
-                    </p>
-                  </div>
-                  <span className="font-mono font-semibold text-slate-900 shrink-0">
-                    {item.monto !== null && item.monto !== undefined
-                      ? `${formatAmount(item.monto, lang)} ${item.moneda || ''}`.trim()
-                      : '—'}
-                  </span>
-                </div>
-              ))}
-              {eligibleItems.length > 30 && (
-                <div className="px-3 py-1.5 text-[11px] text-slate-500 text-center">
-                  +{eligibleItems.length - 30}
-                </div>
-              )}
-            </div>
-          )}
-
-          {running && progress && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
-              <div className="flex items-center justify-between text-emerald-900 font-semibold">
-                <span className="inline-flex items-center gap-1.5">
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  <span>
-                    {t.recurrentes.progresoLote} {progress.batchIndex} {t.recurrentes.deLabel}{' '}
-                    {progress.totalBatches}
-                  </span>
-                </span>
-                <span className="font-mono">
-                  {progress.processedIds}/{progress.totalIds}
-                </span>
-              </div>
-              <div className="h-2 rounded-full bg-emerald-100 overflow-hidden">
-                <div
-                  className="h-full bg-emerald-600 transition-all"
-                  style={{
-                    width: `${Math.round((progress.processedIds / Math.max(1, progress.totalIds)) * 100)}%`,
-                  }}
-                />
-              </div>
-            </div>
-          )}
-
-          {result && (
-            <div
-              className={`rounded-xl border p-3 space-y-2 ${
-                result.ok
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                  : 'border-amber-200 bg-amber-50 text-amber-950'
-              }`}
-            >
-              <div className="flex items-center gap-2 font-semibold">
-                {result.ok ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                ) : (
-                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                )}
-                <span>{t.recurrentes.loteCompletado}</span>
-              </div>
-              <div className="grid grid-cols-3 gap-2 text-[11px]">
-                <div>
-                  <span className="text-slate-500 block">{t.recurrentes.confirmadosLabel}</span>
-                  <strong className="font-mono text-sm">{result.totalConfirmados}</strong>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">{t.recurrentes.erroresLabel}</span>
-                  <strong className="font-mono text-sm">{result.errores.length}</strong>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">{t.recurrentes.restantesLabel}</span>
-                  <strong className="font-mono text-sm">{result.restantes}</strong>
-                </div>
-              </div>
-              {result.error && <p className="text-red-700">{result.error}</p>}
-              {result.errores.length > 0 && (
-                <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-red-800 max-h-28 overflow-y-auto">
-                  {result.errores.map((er, idx) => (
-                    <li key={idx}>
-                      {er.id ? `${er.id}: ` : ''}
-                      {er.error}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-end gap-2">
+    <AdaptiveModal
+      open
+      onClose={onClose}
+      disableClose={running}
+      maxWidthClass="sm:max-w-lg"
+      title={t.recurrentes.confirmarTodosTitle}
+      footer={
+        <>
           <button
             type="button"
             disabled={running}
             onClick={onClose}
-            className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+            className="rounded-xl border border-slate-200 bg-white px-3.5 min-h-[40px] sm:min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
           >
             {result ? t.recurrentes.cerrar : t.recurrentes.cancelar}
           </button>
@@ -1910,16 +1752,133 @@ export const ConfirmAllModal: React.FC<ConfirmAllModalProps> = ({
               type="button"
               disabled={running || eligibleItems.length === 0}
               onClick={() => void handleRun()}
-              className="rounded-lg bg-emerald-600 px-4 py-2 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+              className="rounded-xl bg-[#009B70] px-4 min-h-[40px] sm:min-h-[38px] text-xs font-semibold text-white hover:bg-[#006B52] disabled:opacity-50 cursor-pointer"
             >
               {running
                 ? t.recurrentes.confirmando
                 : `${t.recurrentes.confirmarEnLotesBtn} (${eligibleItems.length})`}
             </button>
           )}
+        </>
+      }
+    >
+      <div className="space-y-3 text-xs">
+        <p className="text-slate-600">{t.recurrentes.confirmarTodosDesc}</p>
+
+        <div className="rounded-xl border border-slate-200/90 bg-[#F7FAF8] px-3.5 py-2.5 space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="text-slate-600">{t.recurrentes.pendientesTitle}</span>
+            <span className="font-bold tabular-nums text-slate-900">{eligibleItems.length}</span>
+          </div>
+          {recoverableCount > 0 && (
+            <p className="text-[11px] text-[#B26E06]">
+              {t.recurrentes.confirmandoRecuperable}: {recoverableCount}
+            </p>
+          )}
+          {closedBlockedCount > 0 && (
+            <p className="text-[11px] text-[#DC4545]">
+              {t.recurrentes.gestionCerradaShort}: {closedBlockedCount}
+            </p>
+          )}
         </div>
+
+        {!result && (
+          <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200/90 divide-y divide-slate-100">
+            {eligibleItems.slice(0, 30).map((item) => (
+              <div key={item.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-medium text-slate-800 truncate">
+                    {item.nombre || item.glosa1 || item.id}
+                  </p>
+                  <p className="text-[11px] text-slate-500 tabular-nums">
+                    {formatDateDisplay(item.fechaContable || item.fechaProgramada)}
+                  </p>
+                </div>
+                <span className="font-semibold tabular-nums text-slate-900 shrink-0">
+                  {item.monto !== null && item.monto !== undefined
+                    ? `${formatAmount(item.monto, lang)} ${item.moneda || ''}`.trim()
+                    : '—'}
+                </span>
+              </div>
+            ))}
+            {eligibleItems.length > 30 && (
+              <div className="px-3 py-1.5 text-[11px] text-slate-500 text-center">
+                +{eligibleItems.length - 30}
+              </div>
+            )}
+          </div>
+        )}
+
+        {running && progress && (
+          <div className="rounded-xl border border-[#009B70]/25 bg-[#E5F5ED]/75 p-3 space-y-2">
+            <div className="flex items-center justify-between text-[#006B52] font-semibold">
+              <span className="inline-flex items-center gap-1.5">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#009B70]" />
+                <span>
+                  {t.recurrentes.progresoLote} {progress.batchIndex} {t.recurrentes.deLabel}{' '}
+                  {progress.totalBatches}
+                </span>
+              </span>
+              <span className="tabular-nums">
+                {progress.processedIds}/{progress.totalIds}
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-white/90 overflow-hidden">
+              <div
+                className="h-full bg-[#009B70] transition-all"
+                style={{
+                  width: `${Math.round((progress.processedIds / Math.max(1, progress.totalIds)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {result && (
+          <div
+            className={`rounded-xl border p-3 space-y-2 ${
+              result.ok
+                ? 'border-[#009B70]/25 bg-[#E5F5ED]/75 text-[#006B52]'
+                : 'border-[#E89B19]/35 bg-[#E89B19]/10 text-amber-950'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-semibold">
+              {result.ok ? (
+                <CheckCircle2 className="h-4 w-4 text-[#009B70] shrink-0" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 text-[#E89B19] shrink-0" />
+              )}
+              <span>{t.recurrentes.loteCompletado}</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
+              <div>
+                <span className="text-slate-500 block">{t.recurrentes.confirmadosLabel}</span>
+                <strong className="tabular-nums text-sm">{result.totalConfirmados}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block">{t.recurrentes.erroresLabel}</span>
+                <strong className="tabular-nums text-sm">{result.errores.length}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block">{t.recurrentes.restantesLabel}</span>
+                <strong className="tabular-nums text-sm">{result.restantes}</strong>
+              </div>
+            </div>
+            {result.error && <p className="text-[#B83232]">{result.error}</p>}
+            {result.errores.length > 0 && (
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#B83232] max-h-28 overflow-y-auto">
+                {result.errores.map((er, idx) => (
+                  <li key={idx}>
+                    {er.id ? `${er.id}: ` : ''}
+                    {er.error}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
-    </div>
+    </AdaptiveModal>
   );
 };
 

@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { ExcelExportButton } from '../components/ExcelExportButton';
-import { ReportPrintActions } from '../components/ReportPrintActions';
 import { EmptyStateBox } from '../components/StateFeedback';
-import { StickyTableContainer } from '../components/ui/AppleUI';
+import { InfoIconButton, ResponsiveExportBar, StickyTableContainer } from '../components/ui/AppleUI';
+import { useViewport } from '../hooks/useViewport';
 import { useI18n } from '../i18n/I18nContext';
 import {
   computeBalanceGeneralLocal,
@@ -23,6 +22,9 @@ interface BalanceGeneralViewProps {
   onOpenLedgerAccount: (accountCode: string) => void;
 }
 
+const isZeroAmount = (value: number | null | undefined): boolean =>
+  value === null || value === undefined || Math.abs(value) < 0.005;
+
 export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
   selectedGestion,
   defaultTc = null,
@@ -30,27 +32,17 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
   onOpenLedgerAccount,
 }) => {
   const { t, lang } = useI18n();
+  const { isMobile } = useViewport();
   const localVersion = useLocalDataVersion();
 
   const [data, setData] = useState<BalanceSheetData | null>(null);
   const [validation, setValidation] = useState<ReportValidationState>('verified');
   const [exportError, setExportError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [isMobile, setIsMobile] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
-  );
-
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 1023px)');
-    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
 
   const attemptedVerifyRef = useRef<Set<string>>(new Set());
   const isPendingBgSync = isReportPendingBackgroundSync(selectedGestion);
 
-  // Resolve Balance General locally and verify only this single report on-demand if uncached
   useEffect(() => {
     let active = true;
     const g = selectedGestion || '';
@@ -94,7 +86,6 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
     return (node.nombreEs && node.nombreEs.trim()) || node.nombre || (node.nombreDe && node.nombreDe.trim()) || '';
   };
 
-  // Safety unwrap for both local and official_fallback payloads to prevent repeated section headers
   const cleanSections = useMemo(() => {
     if (!data) {
       return {
@@ -150,6 +141,7 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
       const key = `${prefix}-${node.codigo || idx}-${depth}`;
       const hasChildren = Boolean(node.hijos && node.hijos.length > 0);
       const isCollapsed = Boolean(collapsed[key]);
+      const isGroupRow = hasChildren || node.esCuentaImputable === false;
       const isImputable = !hasChildren && !node.esTotal && node.esCuentaImputable !== false;
       const canOpen = Boolean(node.codigo && isImputable);
 
@@ -162,6 +154,29 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
           monedaUpper === 'DOLARES' ||
           monedaUpper === 'DÓLARES');
 
+      const bsZero = isZeroAmount(node.montoBs);
+      const usdZero = isZeroAmount(node.montoUsd);
+
+      const bsToneClass = bsZero
+        ? 'text-slate-400 font-normal'
+        : isOriginalBs
+          ? 'text-[#1E5CA8] font-medium'
+          : isGroupRow
+            ? 'text-slate-800 font-medium'
+            : 'text-slate-700 font-normal';
+
+      const usdToneClass = usdZero
+        ? 'text-slate-400 font-normal'
+        : isOriginalUsd
+          ? 'text-[#009B70] font-medium'
+          : isGroupRow
+            ? 'text-slate-800 font-medium'
+            : 'text-slate-700 font-normal';
+
+      const paddingLeftPx = isMobile
+        ? 10 + Math.min(depth, 2) * 8
+        : 12 + depth * 16;
+
       out.push(
         <tr
           key={key}
@@ -172,13 +187,16 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
             if (isMobile && canOpen && node.codigo) onOpenLedgerAccount(node.codigo);
           }}
           className={`border-b border-slate-100 transition-colors ${
-            hasChildren || node.esCuentaImputable === false
-              ? 'bg-slate-50/50 font-semibold text-slate-900'
-              : 'text-slate-700'
-          } ${canOpen ? 'hover:bg-emerald-50/40 cursor-pointer' : ''}`}
+            isGroupRow
+              ? 'bg-[#F8FAF9]/85 font-medium text-slate-800'
+              : 'bg-white text-slate-800'
+          } ${canOpen ? 'hover:bg-[#E5F5ED]/35 cursor-pointer' : ''}`}
         >
-          <td className="py-2 pr-3 text-left" style={{ paddingLeft: `${12 + depth * 18}px` }}>
-            <div className="flex items-center gap-1.5 min-w-0">
+          <td
+            className="py-2 sm:py-1.5 pr-1.5 sm:pr-3 text-left align-top sm:align-middle w-full"
+            style={{ paddingLeft: `${paddingLeftPx}px` }}
+          >
+            <div className="flex items-start sm:items-center gap-1 sm:gap-1.5 min-w-0">
               {hasChildren ? (
                 <button
                   type="button"
@@ -186,33 +204,28 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
                     e.stopPropagation();
                     toggleNode(key);
                   }}
-                  className="h-5 w-5 flex items-center justify-center rounded text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
+                  className="h-5 w-5 flex items-center justify-center rounded text-slate-400 hover:text-slate-700 cursor-pointer shrink-0 mt-0.5 sm:mt-0"
                   aria-label={isCollapsed ? t.common.expandAll : t.common.collapseAll}
                 >
-                  {isCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                  {isCollapsed ? (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
                 </button>
               ) : (
-                <span className="w-5 shrink-0" />
+                <span className="hidden sm:inline-block sm:w-5 shrink-0" />
               )}
-              <span className="truncate">{getNodeLabel(node)}</span>
-              {(isOriginalBs || isOriginalUsd) && (
-                <span className="text-[10px] font-mono text-emerald-700 shrink-0">
-                  · {isOriginalUsd ? 'USD' : 'Bs'}
-                </span>
-              )}
+              <span className="leading-[1.32] break-words min-w-0">{getNodeLabel(node)}</span>
             </div>
           </td>
           <td
-            className={`py-2 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
-              isOriginalBs ? 'bg-emerald-50/80 font-bold text-emerald-950' : 'text-slate-600'
-            }`}
+            className={`py-2 sm:py-1.5 px-1.5 sm:px-3 text-right tabular-nums whitespace-nowrap align-top sm:align-middle ${bsToneClass}`}
           >
             {formatAmount(node.montoBs, lang)}
           </td>
           <td
-            className={`py-2 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
-              isOriginalUsd ? 'bg-emerald-50/80 font-bold text-emerald-950' : 'text-slate-600'
-            }`}
+            className={`py-2 sm:py-1.5 pl-1.5 pr-2.5 sm:px-3 text-right tabular-nums whitespace-nowrap align-top sm:align-middle ${usdToneClass}`}
           >
             {formatAmount(node.montoUsd, lang)}
           </td>
@@ -281,37 +294,287 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
       ? data.diferenciaContableRealBs
       : null;
 
-  // Keep internal real accounting check to highlight only genuine accounting imbalances
   const effectiveRealDiffBs = diferenciaContableRealBs ?? diferenciaCuadreBs;
   const hasRealDiscrepancy =
     effectiveRealDiffBs !== null && Math.abs(effectiveRealDiffBs) >= 0.01;
 
+  const hasRegularizacionHistorica = Boolean(
+    data?.regularizacionHistoricaBs !== undefined &&
+      data?.regularizacionHistoricaBs !== null &&
+      Math.abs(data.regularizacionHistoricaBs) >= 0.005
+  );
+
+  const hasRedondeoPresentacion = Boolean(
+    data?.redondeoPresentacionBs !== undefined &&
+      data?.redondeoPresentacionBs !== null &&
+      Math.abs(data.redondeoPresentacionBs) >= 0.005
+  );
+
+  const metaParts: string[] = [];
+  if (hasData && validation === 'official_fallback') {
+    metaParts.push(t.reportes.validationOfficial);
+  }
+  if (isPendingBgSync) {
+    metaParts.push(t.reportes.pendienteActualizacion);
+  }
+
+  const tableContent = (
+    <table className="w-full border-collapse text-[14px] sm:text-[13px] table-auto">
+      <thead className="sticky top-0 z-10 bg-[#F7F9F8]/95 backdrop-blur-sm">
+        <tr className="border-b border-slate-200/90 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+          <th className="py-2 pl-2.5 pr-1.5 sm:px-3 text-left font-semibold w-full">{t.balance.cuenta}</th>
+          <th className="py-2 px-1.5 sm:px-3 text-right font-semibold whitespace-nowrap sm:w-36">Bs</th>
+          <th className="py-2 pl-1.5 pr-2.5 sm:px-3 text-right font-semibold whitespace-nowrap sm:w-36">USD</th>
+        </tr>
+      </thead>
+      <tbody>
+        {/* ACTIVOS */}
+        <tr className="border-y border-[#009B70]/20 bg-[#E5F5ED]/65">
+          <td colSpan={3} className="py-2 px-2.5 sm:px-3 text-[12px] font-semibold tracking-wide text-[#006B52] uppercase">
+            {t.balance.activos}
+          </td>
+        </tr>
+        <tr className="border-b border-slate-100 bg-[#F5F7F6]">
+          <td colSpan={3} className="py-1.5 px-2.5 sm:px-3 text-[12.5px] sm:text-[12px] font-medium text-slate-700">
+            {t.balance.activosCorrientes}
+          </td>
+        </tr>
+        {renderNodes(cleanSections.ac, 'ac')}
+
+        <tr className="border-b border-slate-100 bg-[#F5F7F6]">
+          <td colSpan={3} className="py-1.5 px-2.5 sm:px-3 text-[12.5px] sm:text-[12px] font-medium text-slate-700">
+            {t.balance.activosNoCorrientes}
+          </td>
+        </tr>
+        {renderNodes(cleanSections.anc, 'anc')}
+
+        <tr className="border-t border-[#009B70]/35 border-b border-slate-200 bg-[#F7FBF9] font-semibold text-[#006B52] text-[14.5px] sm:text-[13px]">
+          <td className="py-2.5 sm:py-2 pl-2.5 pr-1.5 sm:px-3">{t.balance.totalActivos}</td>
+          <td className="py-2.5 sm:py-2 px-1.5 sm:px-3 text-right tabular-nums whitespace-nowrap">
+            {formatAmount(data?.totalActivosBs, lang)}
+          </td>
+          <td className="py-2.5 sm:py-2 pl-1.5 pr-2.5 sm:px-3 text-right tabular-nums whitespace-nowrap">
+            {formatAmount(data?.totalActivosUsd, lang)}
+          </td>
+        </tr>
+
+        {/* PASIVOS */}
+        <tr className="border-y border-[#DC4545]/20 bg-[#DC4545]/[0.07]">
+          <td colSpan={3} className="py-2 px-2.5 sm:px-3 text-[12px] font-semibold tracking-wide text-[#B42323] uppercase">
+            {t.balance.pasivos}
+          </td>
+        </tr>
+        <tr className="border-b border-slate-100 bg-[#F5F7F6]">
+          <td colSpan={3} className="py-1.5 px-2.5 sm:px-3 text-[12.5px] sm:text-[12px] font-medium text-slate-700">
+            {t.balance.pasivosCorrientes}
+          </td>
+        </tr>
+        {renderNodes(cleanSections.pc, 'pc')}
+
+        <tr className="border-b border-slate-100 bg-[#F5F7F6]">
+          <td colSpan={3} className="py-1.5 px-2.5 sm:px-3 text-[12.5px] sm:text-[12px] font-medium text-slate-700">
+            {t.balance.pasivosNoCorrientes}
+          </td>
+        </tr>
+        {renderNodes(cleanSections.pnc, 'pnc')}
+
+        <tr className="border-t border-[#DC4545]/30 border-b border-slate-200 bg-[#FDF8F8] font-semibold text-[#B42323] text-[14.5px] sm:text-[13px]">
+          <td className="py-2.5 sm:py-2 pl-2.5 pr-1.5 sm:px-3">{t.balance.totalPasivos}</td>
+          <td className="py-2.5 sm:py-2 px-1.5 sm:px-3 text-right tabular-nums whitespace-nowrap">
+            {formatAmount(data?.totalPasivosBs, lang)}
+          </td>
+          <td className="py-2.5 sm:py-2 pl-1.5 pr-2.5 sm:px-3 text-right tabular-nums whitespace-nowrap">
+            {formatAmount(data?.totalPasivosUsd, lang)}
+          </td>
+        </tr>
+
+        {/* PATRIMONIO */}
+        <tr className="border-y border-[#2476D2]/20 bg-[#2476D2]/[0.08]">
+          <td colSpan={3} className="py-2 px-2.5 sm:px-3 text-[12px] font-semibold tracking-wide text-[#1B5EA8] uppercase">
+            {t.balance.patrimonioSection}
+          </td>
+        </tr>
+        {renderNodes(cleanSections.pat, 'pat')}
+
+        {data?.resultadosPorGestion && data.resultadosPorGestion.length > 0 && (
+          <>
+            <tr className="border-b border-slate-100 bg-[#F5F7F6]">
+              <td colSpan={3} className="py-1.5 px-2.5 sm:px-3 text-[12.5px] sm:text-[12px] font-medium text-slate-700">
+                {t.balance.resultadosPorGestion}
+              </td>
+            </tr>
+            {data.resultadosPorGestion.map((resItem, idx) => {
+              const resBsZero = isZeroAmount(resItem.montoBs);
+              const resUsdZero = isZeroAmount(resItem.montoUsd);
+              return (
+                <tr key={`res-g-${resItem.gestion}-${idx}`} className="border-b border-slate-100 text-slate-800 bg-white">
+                  <td className="py-2 sm:py-1.5 pl-4 sm:pl-8 pr-1.5 sm:pr-3 leading-[1.32] break-words">
+                    {formatGestionLabel(resItem.gestion) || resItem.gestion}
+                  </td>
+                  <td
+                    className={`py-2 sm:py-1.5 px-1.5 sm:px-3 text-right tabular-nums whitespace-nowrap ${
+                      resBsZero ? 'text-slate-400 font-normal' : 'text-[#1E5CA8] font-medium'
+                    }`}
+                  >
+                    {formatAmount(resItem.montoBs, lang)}
+                  </td>
+                  <td
+                    className={`py-2 sm:py-1.5 pl-1.5 pr-2.5 sm:px-3 text-right tabular-nums whitespace-nowrap ${
+                      resUsdZero ? 'text-slate-400 font-normal' : 'text-slate-700 font-normal'
+                    }`}
+                  >
+                    {formatAmount(resItem.montoUsd, lang)}
+                  </td>
+                </tr>
+              );
+            })}
+          </>
+        )}
+
+        {/* 1. TOTAL PATRIMONIO */}
+        <tr className="border-t border-[#2476D2]/30 border-b border-slate-200 bg-[#F7FAFE] font-semibold text-[#1B5EA8] text-[14.5px] sm:text-[13px]">
+          <td className="py-2.5 sm:py-2 pl-2.5 pr-1.5 sm:px-3">{t.balance.totalPatrimonio}</td>
+          <td className="py-2.5 sm:py-2 px-1.5 sm:px-3 text-right tabular-nums whitespace-nowrap">
+            {formatAmount(data?.totalPatrimonioBs, lang)}
+          </td>
+          <td className="py-2.5 sm:py-2 pl-1.5 pr-2.5 sm:px-3 text-right tabular-nums whitespace-nowrap">
+            {formatAmount(data?.totalPatrimonioUsd, lang)}
+          </td>
+        </tr>
+
+        {/* 2. TOTAL PASIVOS + PATRIMONIO */}
+        <tr className="border-t-2 border-slate-300 border-b border-slate-200 bg-[#EFF4F2]/85 font-semibold text-slate-900 text-[14.5px] sm:text-[13.5px]">
+          <td className="py-2.5 sm:py-2.5 pl-2.5 pr-1.5 sm:px-3">{t.balance.totalPasivosPatrimonio}</td>
+          <td className="py-2.5 sm:py-2.5 px-1.5 sm:px-3 text-right tabular-nums whitespace-nowrap">
+            {formatAmount(totalPasivosPatrimonioBs, lang)}
+          </td>
+          <td className="py-2.5 sm:py-2.5 pl-1.5 pr-2.5 sm:px-3 text-right tabular-nums whitespace-nowrap">
+            {formatAmount(totalPasivosPatrimonioUsd, lang)}
+          </td>
+        </tr>
+
+        {/* 3. DIFERENCIA DE CUADRE */}
+        <tr
+          className={`border-b border-slate-100 ${
+            hasRealDiscrepancy
+              ? 'bg-amber-50/85 text-amber-950 font-medium'
+              : 'bg-[#FAFBFB] text-slate-700'
+          }`}
+        >
+          <td className="py-2 sm:py-1.5 pl-2.5 pr-1.5 sm:px-3">
+            <span className="font-medium leading-snug">
+              {t.balance.diferenciaCuadre}
+              <InfoIconButton
+                title={t.balance.diferenciaCuadre}
+                description={t.balance.diferenciaCuadreHint}
+              />
+            </span>
+          </td>
+          <td
+            className={`py-2 sm:py-1.5 px-1.5 sm:px-3 text-right tabular-nums whitespace-nowrap ${
+              hasRealDiscrepancy
+                ? 'font-semibold text-amber-950'
+                : isZeroAmount(diferenciaCuadreBs)
+                  ? 'text-slate-400 font-normal'
+                  : 'text-slate-700 font-medium'
+            }`}
+          >
+            {formatAmount(diferenciaCuadreBs, lang)}
+          </td>
+          <td
+            className={`py-2 sm:py-1.5 pl-1.5 pr-2.5 sm:px-3 text-right tabular-nums whitespace-nowrap ${
+              hasRealDiscrepancy
+                ? 'font-semibold text-amber-950'
+                : isZeroAmount(diferenciaCuadreUsd)
+                  ? 'text-slate-400 font-normal'
+                  : 'text-slate-700 font-medium'
+            }`}
+          >
+            {formatAmount(diferenciaCuadreUsd, lang)}
+          </td>
+        </tr>
+
+        {/* 4. REGULARIZACIÓN HISTÓRICA */}
+        {hasRegularizacionHistorica && (
+          <tr className="border-b border-slate-100 bg-[#FAFBFB] text-slate-600">
+            <td className="py-2 sm:py-1.5 pl-2.5 pr-1.5 sm:px-3">
+              <span className="leading-snug">
+                {t.balance.regularizacionHistorica}
+                <InfoIconButton
+                  title={t.balance.regularizacionHistorica}
+                  description={t.balance.regularizacionHistoricaHint}
+                />
+              </span>
+            </td>
+            <td className="py-2 sm:py-1.5 px-1.5 sm:px-3 text-right tabular-nums whitespace-nowrap text-slate-700">
+              {formatAmount(data?.regularizacionHistoricaBs, lang)}
+            </td>
+            <td
+              className={`py-2 sm:py-1.5 pl-1.5 pr-2.5 sm:px-3 text-right tabular-nums whitespace-nowrap ${
+                isZeroAmount(data?.regularizacionHistoricaUsd ?? 0)
+                  ? 'text-slate-400'
+                  : 'text-slate-700'
+              }`}
+            >
+              {formatAmount(data?.regularizacionHistoricaUsd ?? 0, lang)}
+            </td>
+          </tr>
+        )}
+
+        {/* 5. REDONDEO DE PRESENTACIÓN */}
+        {hasRedondeoPresentacion && (
+          <tr className="bg-[#FAFBFB] text-slate-600">
+            <td className="py-2 sm:py-1.5 pl-2.5 pr-1.5 sm:px-3">
+              <span className="leading-snug">
+                {t.balance.redondeoPresentacion}
+                <InfoIconButton
+                  title={t.balance.redondeoPresentacion}
+                  description={t.balance.redondeoPresentacionHint}
+                />
+              </span>
+            </td>
+            <td className="py-2 sm:py-1.5 px-1.5 sm:px-3 text-right tabular-nums whitespace-nowrap text-slate-700">
+              {formatAmount(data?.redondeoPresentacionBs, lang)}
+            </td>
+            <td
+              className={`py-2 sm:py-1.5 pl-1.5 pr-2.5 sm:px-3 text-right tabular-nums whitespace-nowrap ${
+                isZeroAmount(data?.redondeoPresentacionUsd ?? 0)
+                  ? 'text-slate-400'
+                  : 'text-slate-700'
+              }`}
+            >
+              {formatAmount(data?.redondeoPresentacionUsd ?? 0, lang)}
+            </td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+
   return (
-    <div className="max-w-4xl space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
+    <div className="max-w-6xl space-y-3 sm:space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="text-[20px] sm:text-lg font-bold tracking-tight text-slate-900">
             {t.balance.title}
           </h1>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            {t.balance.monedaOrigen} · {isMobile ? t.resultados.hintMobile : t.resultados.hintDesktop}
-            {hasData && validation === 'official_fallback' ? ` · ${t.reportes.validationOfficial}` : ''}
-            {isPendingBgSync ? ` · ${t.reportes.pendienteActualizacion}` : ''}
-          </p>
+          {metaParts.length > 0 && (
+            <p className="text-[11px] text-slate-500 mt-0.5">{metaParts.join(' · ')}</p>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 min-h-[36px] text-xs text-slate-700">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-2.5 py-1.5 min-h-[36px] text-xs text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <span className="text-slate-500 font-medium">{t.balance.tcUtilizado}:</span>
-            <span className="font-mono font-semibold tabular-nums text-slate-900">
+            <span className="font-semibold tabular-nums text-[#006B52]">
               {formatRate(valuationTc, lang)}
             </span>
           </div>
 
-          <ExcelExportButton
+          <ResponsiveExportBar
             disabled={!hasData || !data}
-            onError={setExportError}
-            onExport={async () => {
+            onExcelError={setExportError}
+            onExportExcel={async () => {
               if (!data) return;
               await exportBalanceGeneralXlsx(
                 {
@@ -322,12 +585,7 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
                 lang
               );
             }}
-          />
-
-          <ReportPrintActions
-            compactOnMobile
-            disabled={!hasData || !data}
-            buildSource={() =>
+            buildPrintSource={() =>
               data
                 ? {
                     reportId: 'balance',
@@ -343,240 +601,22 @@ export const BalanceGeneralView: React.FC<BalanceGeneralViewProps> = ({
       </div>
 
       {exportError && (
-        <div className="no-print rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-700">
+        <div className="no-print rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-[#DC4545]">
           {exportError}
         </div>
       )}
 
       {!hasData ? (
-        <div className="space-y-3">
-          <EmptyStateBox title={t.balance.emptyTitle} description={t.balance.emptyDesc} />
-          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2 px-3 text-left">{t.balance.cuenta}</th>
-                  <th className="py-2 px-3 text-right w-28 sm:w-36">Bs</th>
-                  <th className="py-2 px-3 text-right w-28 sm:w-36">USD</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                <tr>
-                  <td className="py-2 px-3 font-semibold text-slate-700">{t.balance.activosCorrientes}</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                </tr>
-                <tr>
-                  <td className="py-2 px-3 font-semibold text-slate-700">{t.balance.activosNoCorrientes}</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                </tr>
-                <tr>
-                  <td className="py-2 px-3 font-semibold text-slate-700">{t.balance.pasivosCorrientes}</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                </tr>
-                <tr>
-                  <td className="py-2 px-3 font-semibold text-slate-700">{t.balance.pasivosNoCorrientes}</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                </tr>
-                <tr>
-                  <td className="py-2 px-3 font-semibold text-slate-700">{t.balance.patrimonio}</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                </tr>
-                <tr className="bg-slate-50/50">
-                  <td className="py-2 pl-7 pr-3 text-slate-500">{t.balance.resultadosPorGestion}</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+        <EmptyStateBox title={t.balance.emptyTitle} description={t.balance.emptyDesc} />
+      ) : isMobile ? (
+        <div className="-mx-3 sm:mx-0 border-y sm:border sm:rounded-2xl border-slate-200/80 bg-white overflow-x-clip">
+          {tableContent}
         </div>
       ) : (
-        <div className="space-y-3">
-          <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
-          <StickyTableContainer maxHeightClass="max-h-[calc(100dvh-235px)]">
-            <table className="w-full border-collapse text-xs sm:text-[13px]">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2 px-3 text-left font-semibold">{t.balance.cuenta}</th>
-                  <th className="py-2 px-3 text-right font-semibold w-32 sm:w-40">Bs</th>
-                  <th className="py-2 px-3 text-right font-semibold w-32 sm:w-40">USD</th>
-                </tr>
-              </thead>
-              <tbody>
-                {/* ACTIVOS */}
-                <tr className="border-b border-emerald-200/80 bg-emerald-50/70">
-                  <td colSpan={3} className="py-2 px-3 text-xs font-bold tracking-wide text-emerald-950 uppercase">
-                    {t.balance.activos}
-                  </td>
-                </tr>
-                <tr className="border-b border-slate-200 bg-slate-50/80">
-                  <td colSpan={3} className="py-1.5 px-3 text-xs font-semibold text-slate-800">
-                    {t.balance.activosCorrientes}
-                  </td>
-                </tr>
-                {renderNodes(cleanSections.ac, 'ac')}
-
-                <tr className="border-b border-slate-200 bg-slate-50/80">
-                  <td colSpan={3} className="py-1.5 px-3 text-xs font-semibold text-slate-800">
-                    {t.balance.activosNoCorrientes}
-                  </td>
-                </tr>
-                {renderNodes(cleanSections.anc, 'anc')}
-
-                <tr className="border-b-2 border-slate-200 bg-slate-50 font-bold text-slate-900">
-                  <td className="py-2 px-3">{t.balance.totalActivos}</td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums">
-                    {formatAmount(data?.totalActivosBs, lang)}
-                  </td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums">
-                    {formatAmount(data?.totalActivosUsd, lang)}
-                  </td>
-                </tr>
-
-                {/* PASIVOS */}
-                <tr className="border-b border-slate-200 bg-slate-100">
-                  <td colSpan={3} className="py-2 px-3 text-xs font-bold tracking-wide text-slate-900 uppercase">
-                    {t.balance.pasivos}
-                  </td>
-                </tr>
-                <tr className="border-b border-slate-200 bg-slate-50/80">
-                  <td colSpan={3} className="py-1.5 px-3 text-xs font-semibold text-slate-800">
-                    {t.balance.pasivosCorrientes}
-                  </td>
-                </tr>
-                {renderNodes(cleanSections.pc, 'pc')}
-
-                <tr className="border-b border-slate-200 bg-slate-50/80">
-                  <td colSpan={3} className="py-1.5 px-3 text-xs font-semibold text-slate-800">
-                    {t.balance.pasivosNoCorrientes}
-                  </td>
-                </tr>
-                {renderNodes(cleanSections.pnc, 'pnc')}
-
-                <tr className="border-b-2 border-slate-200 bg-slate-50 font-bold text-slate-900">
-                  <td className="py-2 px-3">{t.balance.totalPasivos}</td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums">
-                    {formatAmount(data?.totalPasivosBs, lang)}
-                  </td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums">
-                    {formatAmount(data?.totalPasivosUsd, lang)}
-                  </td>
-                </tr>
-
-                {/* PATRIMONIO */}
-                <tr className="border-b border-emerald-200/80 bg-emerald-50/70">
-                  <td colSpan={3} className="py-2 px-3 text-xs font-bold tracking-wide text-emerald-950 uppercase">
-                    {t.balance.patrimonioSection}
-                  </td>
-                </tr>
-                {renderNodes(cleanSections.pat, 'pat')}
-
-                {data?.resultadosPorGestion && data.resultadosPorGestion.length > 0 && (
-                  <>
-                    <tr className="border-b border-slate-100 bg-slate-50/70">
-                      <td colSpan={3} className="py-1.5 px-3 text-xs font-semibold text-slate-800">
-                        {t.balance.resultadosPorGestion}
-                      </td>
-                    </tr>
-                    {data.resultadosPorGestion.map((resItem, idx) => (
-                      <tr key={`res-g-${resItem.gestion}-${idx}`} className="border-b border-slate-100 text-slate-700">
-                        <td className="py-2 pl-8 pr-3">{formatGestionLabel(resItem.gestion) || resItem.gestion}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums bg-emerald-50/80 font-bold text-emerald-950">
-                          {formatAmount(resItem.montoBs, lang)}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">
-                          {formatAmount(resItem.montoUsd, lang)}
-                        </td>
-                      </tr>
-                    ))}
-                  </>
-                )}
-
-                <tr className="border-b border-slate-200 bg-slate-50 font-bold text-slate-900">
-                  <td className="py-2 px-3">{t.balance.totalPatrimonio}</td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums">
-                    {formatAmount(data?.totalPatrimonioBs, lang)}
-                  </td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums">
-                    {formatAmount(data?.totalPatrimonioUsd, lang)}
-                  </td>
-                </tr>
-
-                {/* TOTAL PASIVOS + PATRIMONIO */}
-                <tr className="border-t-2 border-emerald-600 bg-emerald-50/60 font-bold text-slate-900">
-                  <td className="py-2.5 px-3">{t.balance.totalPasivosPatrimonio}</td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-900">
-                    {formatAmount(totalPasivosPatrimonioBs, lang)}
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-800">
-                    {formatAmount(totalPasivosPatrimonioUsd, lang)}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+        <div className="rounded-2xl ck-surface overflow-hidden">
+          <StickyTableContainer fillViewport>
+            {tableContent}
           </StickyTableContainer>
-        </div>
-
-        {/* DIFERENCIA DE CUADRE — separada visualmente del patrimonio y de los totales contables */}
-        <div
-          className={`rounded-xl border overflow-hidden ${
-            hasRealDiscrepancy
-              ? 'border-amber-300 bg-amber-50 text-amber-900'
-              : 'border-slate-200 bg-slate-50/80 text-slate-600'
-          }`}
-        >
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs sm:text-[13px]">
-              <tbody className="divide-y divide-slate-200/70">
-                <tr className="font-semibold">
-                  <td className="py-2 px-3">{t.balance.diferenciaCuadre}</td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
-                    {formatAmount(diferenciaCuadreBs, lang)}
-                  </td>
-                  <td className="py-2 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
-                    {formatAmount(diferenciaCuadreUsd, lang)}
-                  </td>
-                </tr>
-                {data?.regularizacionHistoricaBs !== undefined &&
-                  data?.regularizacionHistoricaBs !== null &&
-                  Math.abs(data.regularizacionHistoricaBs) >= 0.005 && (
-                    <tr className="text-[11.5px] text-slate-500">
-                      <td className="py-1.5 px-3">{t.balance.regularizacionHistorica}</td>
-                      <td className="py-1.5 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
-                        {formatAmount(data.regularizacionHistoricaBs, lang)}
-                      </td>
-                      <td className="py-1.5 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
-                        {formatAmount(data.regularizacionHistoricaUsd ?? 0, lang)}
-                      </td>
-                    </tr>
-                  )}
-                {data?.redondeoPresentacionBs !== undefined &&
-                  data?.redondeoPresentacionBs !== null &&
-                  Math.abs(data.redondeoPresentacionBs) >= 0.005 && (
-                    <tr className="text-[11.5px] text-slate-500">
-                      <td className="py-1.5 px-3">
-                        <span>{t.balance.redondeoPresentacion}</span>
-                        <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
-                          {t.balance.redondeoPresentacionHint}
-                        </span>
-                      </td>
-                      <td className="py-1.5 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
-                        {formatAmount(data.redondeoPresentacionBs, lang)}
-                      </td>
-                      <td className="py-1.5 px-3 text-right font-mono tabular-nums w-32 sm:w-40">
-                        {formatAmount(data.redondeoPresentacionUsd ?? 0, lang)}
-                      </td>
-                    </tr>
-                  )}
-              </tbody>
-            </table>
-          </div>
-        </div>
         </div>
       )}
     </div>

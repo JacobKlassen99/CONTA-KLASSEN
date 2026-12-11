@@ -9,6 +9,7 @@ import {
   Edit3,
   Folder,
   FolderPlus,
+  MoreVertical,
   Plus,
   RefreshCw,
   Search,
@@ -17,7 +18,14 @@ import {
   X,
 } from 'lucide-react';
 import { EmptyStateBox } from '../components/StateFeedback';
-import { StickyTableContainer } from '../components/ui/AppleUI';
+import {
+  AdaptiveModal,
+  ContextMenuButton,
+  SegmentedControl,
+  StickyTableContainer,
+  type ContextMenuItem,
+} from '../components/ui/AppleUI';
+import { useViewport } from '../hooks/useViewport';
 import { useI18n } from '../i18n/I18nContext';
 import { normalizeAccounts } from '../local/normalizers';
 import { confirmedMutations, fetchCuentaDetail } from '../local/syncEngine';
@@ -30,6 +38,42 @@ interface PlanCuentasViewProps {
 }
 
 const MAIN_GROUPS: AccountMainType[] = ['ACTIVO', 'PASIVO', 'PATRIMONIO', 'INGRESO', 'GASTO'];
+
+const GROUP_STYLES: Record<
+  AccountMainType,
+  { headerBg: string; titleColor: string; dotColor: string; folderColor: string }
+> = {
+  ACTIVO: {
+    headerBg: 'bg-[#E5F5ED]/65',
+    titleColor: 'text-[#006B52]',
+    dotColor: 'bg-[#009B70]',
+    folderColor: 'text-[#009B70]',
+  },
+  PASIVO: {
+    headerBg: 'bg-[#EDF4FC]/85',
+    titleColor: 'text-[#1B5EA8]',
+    dotColor: 'bg-[#2476D2]',
+    folderColor: 'text-[#2476D2]',
+  },
+  PATRIMONIO: {
+    headerBg: 'bg-[#E8F6F4]/85',
+    titleColor: 'text-[#00695C]',
+    dotColor: 'bg-[#00897B]',
+    folderColor: 'text-[#00897B]',
+  },
+  INGRESO: {
+    headerBg: 'bg-[#E5F5ED]/80',
+    titleColor: 'text-[#006B52]',
+    dotColor: 'bg-[#009B70]',
+    folderColor: 'text-[#009B70]',
+  },
+  GASTO: {
+    headerBg: 'bg-[#FDF0F0]/85',
+    titleColor: 'text-[#B83232]',
+    dotColor: 'bg-[#DC4545]',
+    folderColor: 'text-[#DC4545]',
+  },
+};
 
 interface TreeNode {
   account: AccountItem;
@@ -192,6 +236,7 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
   onOpenLedgerAccount,
 }) => {
   const { t, lang } = useI18n();
+  const { isMobile } = useViewport();
 
   const [query, setQuery] = useState('');
   const [onlyFavorites, setOnlyFavorites] = useState(false);
@@ -325,6 +370,87 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
     setDeleteTarget(null);
   };
 
+  const buildMobileRowMenuItems = (
+    acc: AccountItem,
+    siblings: TreeNode[],
+    index: number,
+    isGroup: boolean,
+    mainType: AccountMainType,
+    isBusy: boolean
+  ): ContextMenuItem[] => {
+    const items: ContextMenuItem[] = [];
+    if (!isGroup) {
+      items.push({
+        id: 'mayor',
+        label: t.cuentas.abrirMayor,
+        icon: BookOpen,
+        onClick: () => onOpenLedgerAccount(acc.codigo),
+      });
+    } else {
+      items.push({
+        id: 'add-child',
+        label: t.cuentas.nuevaCuenta,
+        icon: Plus,
+        onClick: () =>
+          setModalState({
+            mode: 'create',
+            initialIsGroup: false,
+            initialTipo: mainType,
+            initialParentId: acc.id || acc.codigo,
+          }),
+      });
+    }
+    items.push({
+      id: 'fav',
+      label: acc.favorito ? t.cuentas.quitarFavorito : t.cuentas.marcarFavorito,
+      icon: Star,
+      disabled: isBusy,
+      onClick: () => void handleToggleFavorite(acc),
+    });
+    items.push({
+      id: 'up',
+      label: t.cuentas.subirOrden,
+      icon: ArrowUp,
+      disabled: isBusy || index === 0,
+      onClick: () => void handleReorderSibling(siblings, index, -1),
+    });
+    items.push({
+      id: 'down',
+      label: t.cuentas.bajarOrden,
+      icon: ArrowDown,
+      disabled: isBusy || index === siblings.length - 1,
+      onClick: () => void handleReorderSibling(siblings, index, 1),
+    });
+    items.push({
+      id: 'edit',
+      label: isGroup ? t.cuentas.editarSubgrupo : t.cuentas.editarCuenta,
+      icon: Edit3,
+      disabled: isBusy,
+      onClick: () =>
+        setModalState({
+          mode: 'edit',
+          accountId: acc.id || acc.codigo,
+          initialIsGroup: isGroup,
+          initialTipo: mainType,
+          initialParentId: acc.padreId || '',
+          account: acc,
+        }),
+    });
+    items.push({
+      id: 'delete',
+      label: t.cuentas.eliminarCuenta,
+      icon: Trash2,
+      disabled: isBusy,
+      destructive: true,
+      dividerBefore: true,
+      onClick: () => {
+        setActionError(null);
+        setDeleteTarget(acc);
+      },
+    });
+    return items;
+  };
+
   const renderTreeRows = (nodes: TreeNode[]): React.ReactNode => {
     return nodes.map((node, index) => {
       const acc = node.account;
@@ -335,6 +461,8 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
       const isBusy = busyAccountId === key;
       const displayName = getAccountDisplayName(acc, lang);
       const mainType = resolveMainGroup(acc);
+      const groupStyle = GROUP_STYLES[mainType];
+      const curUpper = (acc.moneda || '').toUpperCase();
 
       return (
         <React.Fragment key={key}>
@@ -344,12 +472,12 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
             }}
             className={`group transition-colors ${
               isGroup
-                ? 'bg-slate-50/75 hover:bg-slate-100/70'
-                : 'bg-white hover:bg-emerald-50/35'
-            } ${acc.activa === false ? 'opacity-60' : ''}`}
+                ? 'bg-[#F7FAF8] hover:bg-[#EDF5F1]'
+                : 'bg-white hover:bg-[#E5F5ED]/45'
+            } ${acc.activa === false ? 'opacity-55' : ''}`}
           >
             {/* Código + Tree hierarchy + Nombre */}
-            <td className="py-1.5 px-3">
+            <td className="py-2 px-3">
               <div
                 className="flex items-center gap-1.5 min-w-0"
                 style={{ paddingLeft: `${node.depth * 18}px` }}
@@ -359,7 +487,7 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                     type="button"
                     onClick={() => toggleCollapse(key)}
                     aria-label={isCollapsed ? t.common.expandAll : t.common.collapseAll}
-                    className="h-5 w-5 rounded flex items-center justify-center text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 shrink-0 cursor-pointer"
+                    className="h-5 w-5 rounded flex items-center justify-center text-slate-400 hover:bg-slate-200/70 hover:text-slate-800 shrink-0 cursor-pointer"
                   >
                     {isCollapsed ? (
                       <ChevronRight className="h-3.5 w-3.5" />
@@ -371,9 +499,9 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                   <span className="inline-block w-5 shrink-0" />
                 )}
 
-                {isGroup && <Folder className="h-3.5 w-3.5 text-emerald-600/80 shrink-0" />}
+                {isGroup && <Folder className={`h-3.5 w-3.5 shrink-0 ${groupStyle.folderColor}`} />}
 
-                <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                <span className="tabular-nums text-[11px] font-medium text-slate-500 shrink-0">
                   {acc.codigo}
                 </span>
 
@@ -388,31 +516,43 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
             </td>
 
             {/* Moneda */}
-            <td className="py-1.5 px-2.5 font-mono text-[11px] text-emerald-700 whitespace-nowrap w-16">
-              {acc.moneda || t.common.noData}
+            <td className="py-2 px-2.5 whitespace-nowrap w-16">
+              {acc.moneda ? (
+                <span
+                  className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums ${
+                    curUpper === 'USD'
+                      ? 'bg-[#E5F5ED] text-[#006B52]'
+                      : 'bg-[#EDF4FC] text-[#1B5EA8]'
+                  }`}
+                >
+                  {acc.moneda}
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-400">{t.common.noData}</span>
+              )}
             </td>
 
-            {/* Compact properties (clean typographic tags, zero pill clutter) */}
-            <td className="py-1.5 px-2.5 text-[11px] text-slate-500 whitespace-nowrap hidden md:table-cell">
+            {/* Compact properties */}
+            <td className="py-2 px-2.5 text-[11px] text-slate-500 whitespace-nowrap hidden md:table-cell">
               <div className="flex items-center gap-2">
-                {isGroup && <span className="font-medium text-slate-600">{t.cuentas.grupoTag}</span>}
+                {isGroup && <span className="font-semibold text-slate-600">{t.cuentas.grupoTag}</span>}
                 {acc.esDisponibilidad && (
-                  <span className="font-medium text-emerald-700">{t.cuentas.disponibilidadTag}</span>
+                  <span className="font-semibold text-[#006B52]">{t.cuentas.disponibilidadTag}</span>
                 )}
                 {acc.sujetoIglesia && (
-                  <span className="font-medium text-amber-700">{t.cuentas.iglesiaTag}</span>
+                  <span className="font-semibold text-[#B26E06]">{t.cuentas.iglesiaTag}</span>
                 )}
                 {acc.actualizarTc && (
-                  <span className="font-mono text-slate-600">{t.cuentas.autoTcTag}</span>
+                  <span className="font-semibold text-[#2476D2]">{t.cuentas.autoTcTag}</span>
                 )}
                 {acc.activa === false && (
-                  <span className="text-rose-600">{t.cuentas.inactiva}</span>
+                  <span className="font-semibold text-[#DC4545]">{t.cuentas.inactiva}</span>
                 )}
               </div>
             </td>
 
             {/* Actions */}
-            <td className="py-1.5 px-2.5 whitespace-nowrap text-right">
+            <td className="py-2 px-2.5 whitespace-nowrap text-right">
               <div className="inline-flex items-center justify-end gap-0.5">
                 {!isGroup && (
                   <button
@@ -420,7 +560,7 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                     onClick={() => onOpenLedgerAccount(acc.codigo)}
                     title={t.cuentas.abrirMayor}
                     aria-label={t.cuentas.abrirMayor}
-                    className="h-7 w-7 rounded-md inline-flex items-center justify-center text-slate-400 hover:bg-emerald-50 hover:text-emerald-700 cursor-pointer"
+                    className="h-7 w-7 rounded-md inline-flex items-center justify-center text-slate-400 hover:bg-[#E5F5ED] hover:text-[#006B52] cursor-pointer"
                   >
                     <BookOpen className="h-3.5 w-3.5" />
                   </button>
@@ -439,7 +579,7 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                     }
                     title={t.cuentas.nuevaCuenta}
                     aria-label={t.cuentas.nuevaCuenta}
-                    className="h-7 w-7 rounded-md inline-flex items-center justify-center text-slate-400 hover:bg-emerald-50 hover:text-emerald-700 cursor-pointer"
+                    className="h-7 w-7 rounded-md inline-flex items-center justify-center text-slate-400 hover:bg-[#E5F5ED] hover:text-[#006B52] cursor-pointer"
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
@@ -453,11 +593,11 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                   aria-label={acc.favorito ? t.cuentas.quitarFavorito : t.cuentas.marcarFavorito}
                   className={`h-7 w-7 rounded-md inline-flex items-center justify-center cursor-pointer disabled:opacity-40 ${
                     acc.favorito
-                      ? 'text-amber-500 hover:bg-amber-50'
-                      : 'text-slate-300 hover:bg-slate-100 hover:text-amber-500'
+                      ? 'text-[#E89B19] hover:bg-amber-50'
+                      : 'text-slate-300 hover:bg-slate-100 hover:text-[#E89B19]'
                   }`}
                 >
-                  <Star className={`h-3.5 w-3.5 ${acc.favorito ? 'fill-amber-400' : ''}`} />
+                  <Star className={`h-3.5 w-3.5 ${acc.favorito ? 'fill-[#E89B19]' : ''}`} />
                 </button>
 
                 <button
@@ -466,7 +606,7 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                   disabled={isBusy || index === 0}
                   title={t.cuentas.subirOrden}
                   aria-label={t.cuentas.subirOrden}
-                  className="h-7 w-6 rounded-md hidden sm:inline-flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed"
+                  className="h-7 w-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed"
                 >
                   <ArrowUp className="h-3 w-3" />
                 </button>
@@ -477,7 +617,7 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                   disabled={isBusy || index === nodes.length - 1}
                   title={t.cuentas.bajarOrden}
                   aria-label={t.cuentas.bajarOrden}
-                  className="h-7 w-6 rounded-md hidden sm:inline-flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed"
+                  className="h-7 w-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed"
                 >
                   <ArrowDown className="h-3 w-3" />
                 </button>
@@ -511,7 +651,7 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                   disabled={isBusy}
                   title={t.cuentas.eliminarCuenta}
                   aria-label={t.cuentas.eliminarCuenta}
-                  className="h-7 w-7 rounded-md inline-flex items-center justify-center text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer disabled:opacity-40"
+                  className="h-7 w-7 rounded-md inline-flex items-center justify-center text-slate-400 hover:bg-red-50 hover:text-[#DC4545] cursor-pointer disabled:opacity-40"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -525,20 +665,134 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
     });
   };
 
+  const renderMobileTreeRows = (nodes: TreeNode[]): React.ReactNode => {
+    return nodes.map((node, index) => {
+      const acc = node.account;
+      const key = acc.id || acc.codigo;
+      const isGroup = isGroupingAccount(acc);
+      const hasChildren = node.children.length > 0;
+      const isCollapsed = !query.trim() && collapsedKeys.has(key);
+      const isBusy = busyAccountId === key;
+      const displayName = getAccountDisplayName(acc, lang);
+      const mainType = resolveMainGroup(acc);
+      const groupStyle = GROUP_STYLES[mainType];
+      const curUpper = (acc.moneda || '').toUpperCase();
+      const indentPx = Math.min(node.depth * 12, 36);
+
+      return (
+        <React.Fragment key={`m-${key}`}>
+          <div
+            className={`flex items-center gap-1.5 pr-2 py-2.5 transition-colors ${
+              isGroup ? 'bg-[#F7FAF8]' : 'bg-white active:bg-[#E5F5ED]/40'
+            } ${acc.activa === false ? 'opacity-55' : ''}`}
+            style={{ paddingLeft: `${12 + indentPx}px` }}
+          >
+            {hasChildren || isGroup ? (
+              <button
+                type="button"
+                onClick={() => toggleCollapse(key)}
+                aria-label={isCollapsed ? t.common.expandAll : t.common.collapseAll}
+                className="h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 active:bg-slate-200/70 shrink-0 cursor-pointer"
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="h-4 w-4" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" />
+                )}
+              </button>
+            ) : (
+              <span className="w-2 shrink-0" />
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isGroup || hasChildren) toggleCollapse(key);
+                else onOpenLedgerAccount(acc.codigo);
+              }}
+              className="flex-1 min-w-0 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                {isGroup && <Folder className={`h-3.5 w-3.5 shrink-0 ${groupStyle.folderColor}`} />}
+                <span className="text-[11px] font-medium tabular-nums text-slate-400 shrink-0">
+                  {acc.codigo}
+                </span>
+                <span
+                  className={`text-[13px] truncate ${
+                    isGroup ? 'font-semibold text-slate-900' : 'font-medium text-slate-800'
+                  }`}
+                >
+                  {displayName}
+                </span>
+              </div>
+              {(acc.moneda || acc.esDisponibilidad || acc.sujetoIglesia || acc.actualizarTc || acc.activa === false) && (
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px]">
+                  {acc.moneda && (
+                    <span
+                      className={`font-semibold ${
+                        curUpper === 'USD' ? 'text-[#006B52]' : 'text-[#1B5EA8]'
+                      }`}
+                    >
+                      {acc.moneda}
+                    </span>
+                  )}
+                  {acc.esDisponibilidad && (
+                    <span className="text-[#006B52]">{t.cuentas.disponibilidadTag}</span>
+                  )}
+                  {acc.sujetoIglesia && (
+                    <span className="text-[#B26E06]">{t.cuentas.iglesiaTag}</span>
+                  )}
+                  {acc.actualizarTc && (
+                    <span className="text-[#2476D2]">{t.cuentas.autoTcTag}</span>
+                  )}
+                  {acc.activa === false && (
+                    <span className="text-[#DC4545]">{t.cuentas.inactiva}</span>
+                  )}
+                </div>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleToggleFavorite(acc)}
+              disabled={isBusy}
+              aria-label={acc.favorito ? t.cuentas.quitarFavorito : t.cuentas.marcarFavorito}
+              className={`h-9 w-9 rounded-xl inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 ${
+                acc.favorito ? 'text-[#E89B19]' : 'text-slate-300'
+              }`}
+            >
+              <Star className={`h-4 w-4 ${acc.favorito ? 'fill-[#E89B19]' : ''}`} />
+            </button>
+
+            <ContextMenuButton
+              ariaLabel={t.gestiones.colAcciones}
+              title={`${acc.codigo} · ${displayName}`}
+              cancelLabel={t.cuentas.cancelar}
+              triggerIcon={<MoreVertical className="h-4 w-4" />}
+              items={buildMobileRowMenuItems(acc, nodes, index, isGroup, mainType, isBusy)}
+            />
+          </div>
+
+          {!isCollapsed && hasChildren && renderMobileTreeRows(node.children)}
+        </React.Fragment>
+      );
+    });
+  };
+
   return (
     <div className="max-w-5xl space-y-4">
       {/* Header & Primary CRUD buttons */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
         <div className="flex items-baseline gap-2.5">
-          <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
             {t.cuentas.title}
           </h1>
-          <span className="text-xs font-mono tabular-nums text-slate-400">
+          <span className="text-xs font-semibold tabular-nums text-slate-400">
             {totalVisibleCount}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
           <button
             type="button"
             onClick={() =>
@@ -549,10 +803,10 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                 initialParentId: '',
               })
             }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 min-h-[36px] text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-3 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
           >
-            <FolderPlus className="h-3.5 w-3.5 text-emerald-600" />
-            <span>{t.cuentas.nuevoSubgrupo}</span>
+            <FolderPlus className="h-3.5 w-3.5 text-[#009B70] shrink-0" />
+            <span className="truncate">{t.cuentas.nuevoSubgrupo}</span>
           </button>
 
           <button
@@ -565,56 +819,45 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
                 initialParentId: '',
               })
             }
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#009B70] px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-white hover:bg-[#006B52] transition-colors cursor-pointer shadow-[0_2px_6px_rgba(0,155,112,0.22)]"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t.cuentas.nuevaCuenta}</span>
+            <Plus className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t.cuentas.nuevaCuenta}</span>
           </button>
         </div>
       </div>
 
       {/* Filter & Search Toolbar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div className="flex items-center gap-2 flex-1">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1">
           <div className="relative flex-1 sm:max-w-xs">
-            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t.cuentas.buscar}
-              className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-3 py-1.5 min-h-[36px] text-xs text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+              className="w-full rounded-xl border border-slate-200/90 bg-white pl-9 pr-3 py-2 min-h-[42px] sm:min-h-[36px] text-[13px] sm:text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#009B70] focus:outline-none shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
             />
           </div>
 
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setOnlyFavorites(false)}
-              className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                !onlyFavorites ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {t.cuentas.todas}
-            </button>
-            <button
-              type="button"
-              onClick={() => setOnlyFavorites(true)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                onlyFavorites ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Star className="h-3 w-3 text-amber-500" />
-              <span>{t.cuentas.soloFavoritas}</span>
-            </button>
-          </div>
+          <SegmentedControl<'all' | 'fav'>
+            value={onlyFavorites ? 'fav' : 'all'}
+            onChange={(val) => setOnlyFavorites(val === 'fav')}
+            fullWidth={isMobile}
+            size="sm"
+            options={[
+              { value: 'all', label: t.cuentas.todas },
+              { value: 'fav', label: t.cuentas.soloFavoritas },
+            ]}
+          />
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center justify-end gap-2 text-xs">
           <button
             type="button"
             onClick={handleExpandAll}
-            className="text-slate-600 hover:text-emerald-700 font-medium cursor-pointer"
+            className="text-slate-600 hover:text-[#006B52] font-semibold cursor-pointer py-1"
           >
             {t.common.expandAll}
           </button>
@@ -622,7 +865,7 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
           <button
             type="button"
             onClick={handleCollapseAll}
-            className="text-slate-600 hover:text-emerald-700 font-medium cursor-pointer"
+            className="text-slate-600 hover:text-[#006B52] font-semibold cursor-pointer py-1"
           >
             {t.common.collapseAll}
           </button>
@@ -630,16 +873,16 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
       </div>
 
       {actionError && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs text-rose-800">
+        <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs text-red-800">
           <div className="flex items-start gap-2">
-            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
             <span>{actionError}</span>
           </div>
           <button
             type="button"
             onClick={() => setActionError(null)}
             aria-label={t.pwa.close}
-            className="text-rose-500 hover:text-rose-700 cursor-pointer"
+            className="text-[#DC4545] hover:text-red-800 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -656,88 +899,103 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
             if ((query.trim() || onlyFavorites) && nodes.length === 0) {
               return null;
             }
+            const style = GROUP_STYLES[group];
 
             return (
               <section
                 key={group}
-                className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden"
+                className="ck-surface overflow-hidden"
               >
-                <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                <div className={`px-3.5 py-2.5 ${style.headerBg} border-b border-slate-200/80 flex items-center justify-between gap-2`}>
                   <button
                     type="button"
                     onClick={() => toggleCollapse(group)}
-                    className="flex items-center gap-1.5 text-left cursor-pointer"
+                    className="flex items-center gap-2 text-left cursor-pointer min-h-[28px]"
                   >
                     {isGroupCollapsed ? (
-                      <ChevronRight className="h-4 w-4 text-slate-500" />
+                      <ChevronRight className={`h-4 w-4 ${style.titleColor}`} />
                     ) : (
-                      <ChevronDown className="h-4 w-4 text-slate-500" />
+                      <ChevronDown className={`h-4 w-4 ${style.titleColor}`} />
                     )}
-                    <span className="text-xs font-bold tracking-wide uppercase text-slate-800">
+                    <span className={`h-2 w-2 rounded-full ${style.dotColor}`} />
+                    <span className={`text-xs font-bold tracking-wide uppercase ${style.titleColor}`}>
                       {t.cuentas.grupos[group]}
                     </span>
                   </button>
 
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setModalState({
-                          mode: 'create',
-                          initialIsGroup: true,
-                          initialTipo: group,
-                          initialParentId: '',
-                        })
-                      }
-                      title={t.cuentas.nuevoSubgrupo}
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
-                    >
-                      <FolderPlus className="h-3 w-3 text-emerald-600" />
-                      <span className="hidden sm:inline">{t.cuentas.nuevoSubgrupo}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setModalState({
-                          mode: 'create',
-                          initialIsGroup: false,
-                          initialTipo: group,
-                          initialParentId: '',
-                        })
-                      }
-                      title={t.cuentas.nuevaCuenta}
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100/70 cursor-pointer"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span className="hidden sm:inline">{t.cuentas.nuevaCuenta}</span>
-                    </button>
-                  </div>
+                  <ContextMenuButton
+                    ariaLabel={t.cuentas.nuevaCuenta}
+                    title={t.cuentas.grupos[group]}
+                    cancelLabel={t.cuentas.cancelar}
+                    triggerIcon={<Plus className="h-4 w-4" />}
+                    triggerClassName={`inline-flex items-center justify-center h-8 w-8 rounded-lg ${style.titleColor} hover:bg-white/70 transition-colors cursor-pointer`}
+                    items={[
+                      {
+                        id: 'new-account',
+                        label: t.cuentas.nuevaCuenta,
+                        icon: Plus,
+                        onClick: () =>
+                          setModalState({
+                            mode: 'create',
+                            initialIsGroup: false,
+                            initialTipo: group,
+                            initialParentId: '',
+                          }),
+                      },
+                      {
+                        id: 'new-subgroup',
+                        label: t.cuentas.nuevoSubgrupo,
+                        icon: FolderPlus,
+                        onClick: () =>
+                          setModalState({
+                            mode: 'create',
+                            initialIsGroup: true,
+                            initialTipo: group,
+                            initialParentId: '',
+                          }),
+                      },
+                    ]}
+                  />
                 </div>
 
                 {!isGroupCollapsed && (
-                  <StickyTableContainer maxHeightClass="max-h-[58vh]">
-                    <table className="w-full border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                          <th className="py-2 px-3 text-left">{t.cuentas.nombre}</th>
-                          <th className="py-2 px-2.5 text-left w-16">{t.cuentas.moneda}</th>
-                          <th className="py-2 px-2.5 text-left hidden md:table-cell">{t.cuentas.estado}</th>
-                          <th className="py-2 px-2.5 text-right w-40">{t.gestiones.colAcciones}</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {nodes.length === 0 ? (
-                          <tr>
-                            <td colSpan={4} className="py-4 px-3 text-center text-[11px] text-slate-400">
-                              {t.common.noData}
-                            </td>
+                  <>
+                    {/* Desktop Accounting Table */}
+                    <StickyTableContainer className="hidden md:block" maxHeightClass="max-h-[58vh]">
+                      <table className="w-full border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
+                            <th className="py-2 px-3 text-left">{t.cuentas.nombre}</th>
+                            <th className="py-2 px-2.5 text-left w-16">{t.cuentas.moneda}</th>
+                            <th className="py-2 px-2.5 text-left">{t.cuentas.estado}</th>
+                            <th className="py-2 px-2.5 text-right w-40">{t.gestiones.colAcciones}</th>
                           </tr>
-                        ) : (
-                          renderTreeRows(nodes)
-                        )}
-                      </tbody>
-                    </table>
-                  </StickyTableContainer>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {nodes.length === 0 ? (
+                            <tr>
+                              <td colSpan={4} className="py-4 px-3 text-center text-[11px] text-slate-400">
+                                {t.common.noData}
+                              </td>
+                            </tr>
+                          ) : (
+                            renderTreeRows(nodes)
+                          )}
+                        </tbody>
+                      </table>
+                    </StickyTableContainer>
+
+                    {/* Mobile Native Hierarchical List */}
+                    <div className="md:hidden divide-y divide-slate-100">
+                      {nodes.length === 0 ? (
+                        <div className="py-4 px-3 text-center text-xs text-slate-400">
+                          {t.common.noData}
+                        </div>
+                      ) : (
+                        renderMobileTreeRows(nodes)
+                      )}
+                    </div>
+                  </>
                 )}
               </section>
             );
@@ -755,66 +1013,46 @@ export const PlanCuentasView: React.FC<PlanCuentasViewProps> = ({
       )}
 
       {/* Delete Confirmation Modal */}
-      {deleteTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-account-title"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !deleting) setDeleteTarget(null);
-          }}
-        >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
-                <div>
-                  <h3 id="delete-account-title" className="text-sm font-bold text-slate-900">
-                    {t.cuentas.eliminarCuenta}
-                  </h3>
-                  <p className="text-xs font-mono text-slate-600 mt-0.5">
-                    {deleteTarget.codigo} — {getAccountDisplayName(deleteTarget, lang)}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(null)}
-                disabled={deleting}
-                aria-label={t.pwa.close}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-600 leading-relaxed">
-              {t.cuentas.confirmarEliminar}
-            </p>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(null)}
-                disabled={deleting}
-                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                {t.cuentas.cancelar}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmDelete()}
-                disabled={deleting}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer disabled:opacity-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>{deleting ? t.asientoDetail.eliminando : t.cuentas.eliminar}</span>
-              </button>
-            </div>
-          </div>
+      <AdaptiveModal
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+        disableClose={deleting}
+        title={t.cuentas.eliminarCuenta}
+        subtitle={
+          deleteTarget
+            ? `${deleteTarget.codigo} — ${getAccountDisplayName(deleteTarget, lang)}`
+            : undefined
+        }
+        maxWidthClass="sm:max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setDeleteTarget(null)}
+              disabled={deleting}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              {t.cuentas.cancelar}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleConfirmDelete()}
+              disabled={deleting}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#DC4545] px-4 py-2 min-h-[40px] text-xs font-semibold text-white hover:bg-red-700 cursor-pointer disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{deleting ? t.asientoDetail.eliminando : t.cuentas.eliminar}</span>
+            </button>
+          </>
+        }
+      >
+        <div className="flex items-start gap-2.5 text-xs text-slate-600 leading-relaxed">
+          <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+          <p>{t.cuentas.confirmarEliminar}</p>
         </div>
-      )}
+      </AdaptiveModal>
     </div>
   );
 };
@@ -1016,297 +1254,261 @@ const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       : t.cuentas.nuevaCuenta;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="account-editor-title"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose();
-      }}
-    >
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
-        className="w-full max-w-xl max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden"
-      >
-        {/* Header */}
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
-          <div>
-            <h2 id="account-editor-title" className="text-sm sm:text-base font-bold text-slate-900">
-              {title}
-            </h2>
-            {loadingDetail && (
-              <p className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
-                <RefreshCw className="h-3 w-3 animate-spin" />
-                <span>{t.asientoDetail.cargandoServidor}</span>
-              </p>
-            )}
-          </div>
+    <AdaptiveModal
+      open
+      onClose={onClose}
+      disableClose={saving}
+      title={title}
+      subtitle={loadingDetail ? t.asientoDetail.cargandoServidor : undefined}
+      maxWidthClass="sm:max-w-xl"
+      footer={
+        <>
           <button
             type="button"
             onClick={onClose}
             disabled={saving}
-            aria-label={t.pwa.close}
-            className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Form Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5 text-xs">
-          {/* Code + Tipo */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="acc-codigo" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                {t.cuentas.codigo} *
-              </label>
-              <input
-                id="acc-codigo"
-                type="text"
-                value={codigo}
-                onChange={(e) => setCodigo(e.target.value)}
-                required
-                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] font-mono text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="acc-tipo" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                {t.cuentas.tipo} *
-              </label>
-              <select
-                id="acc-tipo"
-                value={tipo}
-                onChange={(e) => setTipo(e.target.value as AccountMainType)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-medium text-slate-900 focus:border-emerald-600 focus:outline-none"
-              >
-                {MAIN_GROUPS.map((g) => (
-                  <option key={g} value={g}>
-                    {t.cuentas.grupos[g]}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Nombre ES & DE */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="acc-nombre-es" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                {t.cuentas.nombreEs} *
-              </label>
-              <input
-                id="acc-nombre-es"
-                type="text"
-                value={nombreEs}
-                onChange={(e) => setNombreEs(e.target.value)}
-                required
-                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="acc-nombre-de" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                {t.cuentas.nombreDe}
-              </label>
-              <input
-                id="acc-nombre-de"
-                type="text"
-                value={nombreDe}
-                onChange={(e) => setNombreDe(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Grupo superior */}
-          <div>
-            <label htmlFor="acc-padre" className="block text-[11px] font-semibold text-slate-600 mb-1">
-              {t.cuentas.grupoSuperior}
-            </label>
-            <select
-              id="acc-padre"
-              value={padreId}
-              onChange={(e) => setPadreId(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-            >
-              <option value="">{t.cuentas.sinPadre}</option>
-              {parentOptions.map((p) => (
-                <option key={p.id || p.codigo} value={p.id || p.codigo}>
-                  {p.codigo} — {getAccountDisplayName(p, lang)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Moneda original & Orden */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                {t.cuentas.monedaOriginal}
-              </label>
-              <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-                {(['Bs', 'USD'] as CurrencyCode[]).map((cur) => (
-                  <button
-                    key={cur}
-                    type="button"
-                    onClick={() => setMoneda(cur)}
-                    className={`py-1.5 rounded-md font-mono font-semibold text-xs transition-colors cursor-pointer ${
-                      moneda === cur
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {cur}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="acc-orden" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                {t.cuentas.orden}
-              </label>
-              <input
-                id="acc-orden"
-                type="number"
-                min={0}
-                step={1}
-                value={ordenText}
-                onChange={(e) => setOrdenText(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] font-mono text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Flags / Checkboxes */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
-            <label className="flex items-start gap-2.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={esGrupo}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setEsGrupo(checked);
-                  if (!checked) setPermiteMovimientos(true);
-                }}
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-              />
-              <div>
-                <span className="font-semibold text-slate-900 block">{t.cuentas.esGrupo}</span>
-                <span className="text-[11px] text-slate-500">{t.cuentas.esGrupoHint}</span>
-              </div>
-            </label>
-
-            <div className="border-t border-slate-200/70 pt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <label
-                className={`flex items-center gap-2 select-none ${
-                  esGrupo ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={esGrupo ? false : permiteMovimientos}
-                  disabled={esGrupo}
-                  onChange={(e) => setPermiteMovimientos(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span className="text-slate-700">{t.cuentas.permiteMovimientos}</span>
-              </label>
-
-              <label
-                className={`flex items-center gap-2 select-none ${
-                  esGrupo ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={esGrupo ? false : esDisponibilidad}
-                  disabled={esGrupo}
-                  onChange={(e) => setEsDisponibilidad(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span className="text-slate-700">{t.cuentas.esDisponibilidad}</span>
-              </label>
-
-              <label
-                className={`flex items-center gap-2 select-none ${
-                  esGrupo ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={esGrupo ? false : sujetoIglesia}
-                  disabled={esGrupo}
-                  onChange={(e) => setSujetoIglesia(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span className="text-slate-700">{t.cuentas.sujetoIglesia}</span>
-              </label>
-
-              <label className="flex items-center gap-2 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={actualizarTc}
-                  onChange={(e) => setActualizarTc(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span className="text-slate-700">{t.cuentas.actualizarTc}</span>
-              </label>
-
-              <label className="flex items-center gap-2 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={favorito}
-                  onChange={(e) => setFavorito(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span className="text-slate-700">{t.cuentas.favorito}</span>
-              </label>
-
-              <label className="flex items-center gap-2 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={activo}
-                  onChange={(e) => setActivo(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span className="text-slate-700">{t.cuentas.activoLabel}</span>
-              </label>
-            </div>
-          </div>
-
-          {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-rose-800">
-              <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={saving}
-            className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+            className="rounded-xl border border-slate-200 bg-white px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-40"
           >
             {t.cuentas.cancelar}
           </button>
           <button
             type="submit"
+            form="account-editor-form"
             disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#009B70] px-4 py-2 min-h-[40px] text-xs font-semibold text-white hover:bg-[#006B52] transition-colors cursor-pointer disabled:opacity-50"
           >
             {saving && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
             <span>
               {saving ? t.forms.guardando : isEdit ? t.cuentas.guardar : t.cuentas.crear}
             </span>
           </button>
+        </>
+      }
+    >
+      <form id="account-editor-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5 text-xs">
+        {/* Code + Tipo */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="acc-codigo" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.cuentas.codigo} *
+            </label>
+            <input
+              id="acc-codigo"
+              type="text"
+              value={codigo}
+              onChange={(e) => setCodigo(e.target.value)}
+              required
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] tabular-nums text-xs text-slate-900 focus:border-[#009B70] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="acc-tipo" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.cuentas.tipo} *
+            </label>
+            <select
+              id="acc-tipo"
+              value={tipo}
+              onChange={(e) => setTipo(e.target.value as AccountMainType)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] text-xs font-medium text-slate-900 focus:border-[#009B70] focus:outline-none"
+            >
+              {MAIN_GROUPS.map((g) => (
+                <option key={g} value={g}>
+                  {t.cuentas.grupos[g]}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
+
+        {/* Nombre ES & DE */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="acc-nombre-es" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.cuentas.nombreEs} *
+            </label>
+            <input
+              id="acc-nombre-es"
+              type="text"
+              value={nombreEs}
+              onChange={(e) => setNombreEs(e.target.value)}
+              required
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] text-xs text-slate-900 focus:border-[#009B70] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="acc-nombre-de" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.cuentas.nombreDe}
+            </label>
+            <input
+              id="acc-nombre-de"
+              type="text"
+              value={nombreDe}
+              onChange={(e) => setNombreDe(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] text-xs text-slate-900 focus:border-[#009B70] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Grupo superior */}
+        <div>
+          <label htmlFor="acc-padre" className="block text-[11px] font-semibold text-slate-600 mb-1">
+            {t.cuentas.grupoSuperior}
+          </label>
+          <select
+            id="acc-padre"
+            value={padreId}
+            onChange={(e) => setPadreId(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] text-xs text-slate-900 focus:border-[#009B70] focus:outline-none"
+          >
+            <option value="">{t.cuentas.sinPadre}</option>
+            {parentOptions.map((p) => (
+              <option key={p.id || p.codigo} value={p.id || p.codigo}>
+                {p.codigo} — {getAccountDisplayName(p, lang)}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Moneda original & Orden */}
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.cuentas.monedaOriginal}
+            </label>
+            <SegmentedControl<CurrencyCode>
+              value={moneda}
+              onChange={setMoneda}
+              fullWidth
+              size="sm"
+              options={[
+                { value: 'Bs', label: 'Bs' },
+                { value: 'USD', label: 'USD' },
+              ]}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="acc-orden" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              {t.cuentas.orden}
+            </label>
+            <input
+              id="acc-orden"
+              type="number"
+              min={0}
+              step={1}
+              value={ordenText}
+              onChange={(e) => setOrdenText(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] tabular-nums text-xs text-slate-900 focus:border-[#009B70] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Flags / Checkboxes */}
+        <div className="rounded-xl border border-slate-200 bg-[#F7FAF8] p-3 space-y-2.5">
+          <label className="flex items-start gap-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={esGrupo}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setEsGrupo(checked);
+                if (!checked) setPermiteMovimientos(true);
+              }}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#009B70] focus:ring-[#009B70]"
+            />
+            <div>
+              <span className="font-semibold text-slate-900 block">{t.cuentas.esGrupo}</span>
+              <span className="text-[11px] text-slate-500">{t.cuentas.esGrupoHint}</span>
+            </div>
+          </label>
+
+          <div className="border-t border-slate-200/70 pt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label
+              className={`flex items-center gap-2 select-none ${
+                esGrupo ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={esGrupo ? false : permiteMovimientos}
+                disabled={esGrupo}
+                onChange={(e) => setPermiteMovimientos(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#009B70] focus:ring-[#009B70]"
+              />
+              <span className="text-slate-700">{t.cuentas.permiteMovimientos}</span>
+            </label>
+
+            <label
+              className={`flex items-center gap-2 select-none ${
+                esGrupo ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={esGrupo ? false : esDisponibilidad}
+                disabled={esGrupo}
+                onChange={(e) => setEsDisponibilidad(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#009B70] focus:ring-[#009B70]"
+              />
+              <span className="text-slate-700">{t.cuentas.esDisponibilidad}</span>
+            </label>
+
+            <label
+              className={`flex items-center gap-2 select-none ${
+                esGrupo ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={esGrupo ? false : sujetoIglesia}
+                disabled={esGrupo}
+                onChange={(e) => setSujetoIglesia(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#009B70] focus:ring-[#009B70]"
+              />
+              <span className="text-slate-700">{t.cuentas.sujetoIglesia}</span>
+            </label>
+
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={actualizarTc}
+                onChange={(e) => setActualizarTc(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#009B70] focus:ring-[#009B70]"
+              />
+              <span className="text-slate-700">{t.cuentas.actualizarTc}</span>
+            </label>
+
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={favorito}
+                onChange={(e) => setFavorito(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#009B70] focus:ring-[#009B70]"
+              />
+              <span className="text-slate-700">{t.cuentas.favorito}</span>
+            </label>
+
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={activo}
+                onChange={(e) => setActivo(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#009B70] focus:ring-[#009B70]"
+              />
+              <span className="text-slate-700">{t.cuentas.activoLabel}</span>
+            </label>
+          </div>
+        </div>
+
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-red-800">
+            <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
       </form>
-    </div>
+    </AdaptiveModal>
   );
 };

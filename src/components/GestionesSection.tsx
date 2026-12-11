@@ -12,7 +12,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { ContextMenuButton, type ContextMenuItem } from './ui/AppleUI';
+import {
+  AdaptiveModal,
+  ContextMenuButton,
+  LiquidGlassIcon,
+  type ContextMenuItem,
+} from './ui/AppleUI';
 import { useI18n } from '../i18n/I18nContext';
 import {
   computeAnnualResultsByGestionLocal,
@@ -938,49 +943,52 @@ export const GestionesSection: React.FC<GestionesSectionProps> = ({
     return items;
   };
 
+  const activeGestionItem =
+    sortedGestiones.find((g) => g.id === activeGestion || g.nombre === activeGestion) ?? null;
+  const otherGestiones = activeGestionItem
+    ? sortedGestiones.filter((g) => g.id !== activeGestionItem.id)
+    : sortedGestiones;
+
   return (
     <section
       className={
         embedded
-          ? 'space-y-3'
-          : 'rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
+          ? 'space-y-4'
+          : 'ck-surface rounded-2xl p-4 sm:p-5 space-y-4'
       }
     >
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="min-w-0">
-          {!embedded && (
-            <h2 className="text-sm font-semibold text-slate-900">{t.gestiones.title}</h2>
-          )}
-          <p className={`text-xs text-slate-500 ${embedded ? '' : 'mt-0.5'}`}>
-            {t.gestiones.subtitle}
-          </p>
-        </div>
+      {/* Clean iOS / macOS Header: Title + compact top-right + button */}
+      <div className="flex items-center justify-between gap-3 px-1">
+        <h1 className="text-[22px] sm:text-[19px] font-bold tracking-tight text-slate-950 leading-tight">
+          {t.gestiones.title}
+        </h1>
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          aria-label={t.gestiones.nuevaGestion}
+          title={t.gestiones.nuevaGestion}
+          className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-b from-[#14B887] via-[#009B70] to-[#007D5A] text-white shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.45),0_2px_6px_-1px_rgba(0,107,82,0.32)] hover:brightness-105 active:scale-95 transition-all cursor-pointer shrink-0"
         >
-          <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
-          <span>{t.gestiones.nuevaGestion}</span>
+          <Plus className="h-[18px] w-[18px] stroke-[2.5]" />
         </button>
       </div>
 
       {sectionFeedback && (
         <div
           role={sectionFeedback.type === 'error' ? 'alert' : 'status'}
-          className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs ${
+          className={`flex items-center justify-between gap-2.5 rounded-[16px] border px-3.5 py-3 text-[13px] ${
             sectionFeedback.type === 'success'
-              ? 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
-              : 'border-red-200 bg-red-50 text-red-700'
+              ? 'border-[#009B70]/25 bg-[#E5F5ED]/80 text-[#006B52]'
+              : 'border-[#DC4545]/25 bg-[#DC4545]/8 text-[#B83232]'
           }`}
         >
           <div className="flex items-center gap-2 min-w-0">
             {sectionFeedback.type === 'success' ? (
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              <CheckCircle2 className="h-4 w-4 text-[#009B70] shrink-0" />
             ) : (
-              <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+              <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0" />
             )}
-            <span>{sectionFeedback.message}</span>
+            <span className="font-medium">{sectionFeedback.message}</span>
           </div>
           <button
             type="button"
@@ -988,155 +996,49 @@ export const GestionesSection: React.FC<GestionesSectionProps> = ({
             className="text-slate-400 hover:text-slate-600 cursor-pointer shrink-0 p-0.5"
             aria-label={t.pwa.close}
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
       {sortedGestiones.length === 0 ? (
-        <p className="text-xs text-slate-500 py-4 text-center">{t.gestiones.sinGestiones}</p>
+        <p className="text-[14px] text-slate-500 py-6 text-center">{t.gestiones.sinGestiones}</p>
       ) : (
         <>
-          {/* Desktop Compact Accounting Table — all fiscal years visible without internal vertical scroll */}
-          <div className="hidden sm:block rounded-xl border border-slate-200/90 bg-white overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold text-slate-500">
-                    <th className="py-1.5 px-3 text-left">{t.gestiones.colAnio}</th>
-                    <th className="py-1.5 px-3 text-left">{t.gestiones.colEstado}</th>
-                    <th className="py-1.5 px-3 text-right">{t.gestiones.colResultadoAnual}</th>
-                    <th className="py-1.5 px-3 text-right">{t.gestiones.colTcCierre}</th>
-                    <th className="py-1.5 px-3 text-right w-12">{t.gestiones.colAcciones}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {sortedGestiones.map((g) => {
-                    const closed = isGestionClosed(g);
-                    const isActive = g.id === activeGestion || g.nombre === activeGestion;
-                    const { resultadoBs, resultadoUsd, tcCierre } = resolveRowMetrics(g);
-                    const showClosingTc = closed && tcCierre !== null && tcCierre > 0;
-                    const yearDisplay = getGestionYearDisplay(g);
-                    const rowActions = buildRowActions(g, closed, isActive);
+          {/* Highlighted Independent Card: Gestión Activa */}
+          {activeGestionItem && (() => {
+            const g = activeGestionItem;
+            const closed = isGestionClosed(g);
+            const { resultadoBs, resultadoUsd, tcCierre } = resolveRowMetrics(g);
+            const showClosingTc = closed && tcCierre !== null && tcCierre > 0;
+            const yearDisplay = getGestionYearDisplay(g);
+            const rowActions = buildRowActions(g, closed, true);
 
-                    return (
-                      <tr
-                        key={g.id}
-                        className={`transition-colors ${
-                          isActive
-                            ? 'bg-emerald-50/45 hover:bg-emerald-50/65'
-                            : closed
-                              ? 'bg-white text-slate-600 hover:bg-slate-50/70'
-                              : 'bg-white hover:bg-slate-50/70'
-                        }`}
-                      >
-                        <td className="py-1.5 px-3 whitespace-nowrap">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`text-[12.5px] font-mono tabular-nums ${
-                                isActive ? 'font-bold text-emerald-950' : 'font-semibold text-slate-900'
-                              }`}
-                            >
-                              {yearDisplay}
-                            </span>
-                            {isActive && (
-                              <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-emerald-700">
-                                <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                                <span>{t.gestiones.activa}</span>
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-1.5 px-3 whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
-                              closed ? 'text-slate-500' : 'text-emerald-700'
-                            }`}
-                          >
-                            {closed ? (
-                              <Lock className="h-3 w-3 text-slate-400" />
-                            ) : (
-                              <LockOpen className="h-3 w-3 text-emerald-600" />
-                            )}
-                            <span>{closed ? t.gestiones.cerrada : t.gestiones.abierta}</span>
-                          </span>
-                        </td>
-                        <td className="py-1.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                          {resultadoBs !== null ? (
-                            <div className="inline-flex items-baseline justify-end gap-2">
-                              <span
-                                className={`font-semibold ${
-                                  resultadoBs < -0.004 ? 'text-rose-700' : 'text-slate-900'
-                                }`}
-                              >
-                                {formatAmount(resultadoBs, lang)} Bs
-                              </span>
-                              {resultadoUsd !== null && (
-                                <span className="text-[10.5px] text-slate-400">
-                                  ({formatAmount(resultadoUsd, lang)} USD)
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
-                        </td>
-                        <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                          {showClosingTc ? formatRate(tcCierre, lang) : '—'}
-                        </td>
-                        <td className="py-1 px-3 text-right whitespace-nowrap">
-                          <ContextMenuButton
-                            items={rowActions}
-                            ariaLabel={`${t.gestiones.colAcciones} ${yearDisplay}`}
-                            cancelLabel={t.forms.cancelar}
-                            title={`${t.header.gestion} ${yearDisplay}`}
-                            triggerIcon={<MoreHorizontal className="h-4 w-4" />}
-                          />
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Mobile iOS Grouped Inset List with Action Sheet */}
-          <div className="sm:hidden rounded-2xl border border-slate-200/80 bg-white divide-y divide-slate-100 overflow-hidden">
-            {sortedGestiones.map((g) => {
-              const closed = isGestionClosed(g);
-              const isActive = g.id === activeGestion || g.nombre === activeGestion;
-              const { resultadoBs, resultadoUsd, tcCierre } = resolveRowMetrics(g);
-              const showClosingTc = closed && tcCierre !== null && tcCierre > 0;
-              const yearDisplay = getGestionYearDisplay(g);
-              const rowActions = buildRowActions(g, closed, isActive);
-
-              return (
-                <div
-                  key={g.id}
-                  className={`px-3.5 py-3 space-y-2 ${isActive ? 'bg-emerald-50/40' : 'bg-white'}`}
-                >
+            return (
+              <div className="space-y-1.5">
+                <h2 className="px-2 text-[11.5px] font-semibold uppercase tracking-wider text-slate-500">
+                  {t.gestiones.gestionActivaLabel}
+                </h2>
+                <div className="rounded-[20px] border border-[#009B70]/30 bg-gradient-to-br from-[#EEF9F3] via-white to-white p-4 shadow-[0_2px_10px_-4px_rgba(0,107,82,0.14),inset_0_1px_0_rgba(255,255,255,0.95)] space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-sm font-mono font-bold tabular-nums text-slate-900">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+                      <span className="text-[22px] font-bold tracking-tight tabular-nums text-[#006B52]">
                         {yearDisplay}
                       </span>
-                      {isActive && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                          <span>{t.gestiones.activa}</span>
-                        </span>
-                      )}
+                      <span className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#006B52]">
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[#009B70]" />
+                        <span>{t.gestiones.activa}</span>
+                      </span>
                       <span className="text-slate-300">·</span>
                       <span
-                        className={`inline-flex items-center gap-1 text-[11px] font-medium ${
-                          closed ? 'text-slate-500' : 'text-emerald-700'
+                        className={`inline-flex items-center gap-1 text-[12.5px] font-semibold ${
+                          closed ? 'text-slate-500' : 'text-[#006B52]'
                         }`}
                       >
                         {closed ? (
-                          <Lock className="h-3 w-3 text-slate-400" />
+                          <Lock className="h-3.5 w-3.5 text-slate-400" />
                         ) : (
-                          <LockOpen className="h-3 w-3 text-emerald-600" />
+                          <LockOpen className="h-3.5 w-3.5 text-[#009B70]" />
                         )}
                         <span>{closed ? t.gestiones.cerrada : t.gestiones.abierta}</span>
                       </span>
@@ -1147,926 +1049,1033 @@ export const GestionesSection: React.FC<GestionesSectionProps> = ({
                       ariaLabel={`${t.gestiones.colAcciones} ${yearDisplay}`}
                       cancelLabel={t.forms.cancelar}
                       title={`${t.header.gestion} ${yearDisplay}`}
-                      triggerClassName="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 active:bg-slate-200/70 transition-colors cursor-pointer"
+                      triggerIcon={<MoreHorizontal className="h-4 w-4" />}
+                      triggerClassName="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-[#009B70]/10 active:bg-[#009B70]/15 transition-colors cursor-pointer"
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div>
-                      <span className="block text-[10.5px] text-slate-400">
+                  <div className="flex items-end justify-between gap-3 pt-2.5 border-t border-[#009B70]/15">
+                    <div className="min-w-0">
+                      <span className="block text-[11.5px] font-medium text-slate-500">
                         {t.gestiones.colResultadoAnual}
                       </span>
                       {resultadoBs !== null ? (
-                        <div className="font-mono tabular-nums mt-0.5">
+                        <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 tabular-nums">
                           <span
-                            className={`font-semibold ${
-                              resultadoBs < -0.004 ? 'text-rose-700' : 'text-slate-900'
+                            className={`text-[18px] font-bold ${
+                              resultadoBs < -0.004 ? 'text-[#DC4545]' : 'text-[#006B52]'
                             }`}
                           >
                             {formatAmount(resultadoBs, lang)} Bs
                           </span>
                           {resultadoUsd !== null && (
-                            <span className="block text-[10.5px] text-slate-500">
+                            <span
+                              className={`text-[13.5px] font-semibold ${
+                                resultadoUsd < -0.004 ? 'text-[#DC4545]/85' : 'text-slate-600'
+                              }`}
+                            >
                               {formatAmount(resultadoUsd, lang)} USD
                             </span>
                           )}
                         </div>
                       ) : (
-                        <span className="font-mono text-slate-400">—</span>
+                        <span className="text-[14px] text-slate-400">—</span>
                       )}
                     </div>
-                    <div className="text-right">
-                      <span className="block text-[10.5px] text-slate-400">
-                        {t.gestiones.colTcCierre}
-                      </span>
-                      <span className="block font-mono tabular-nums font-medium text-slate-700 mt-0.5">
-                        {showClosingTc ? formatRate(tcCierre, lang) : '—'}
-                      </span>
-                    </div>
+
+                    {showClosingTc && (
+                      <div className="text-right shrink-0">
+                        <span className="block text-[11px] font-medium text-slate-500">
+                          {t.gestiones.tcCierreCorto}
+                        </span>
+                        <span className="text-[13.5px] font-semibold tabular-nums text-slate-800">
+                          {formatRate(tcCierre, lang)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              </div>
+            );
+          })()}
+
+          {/* Otras gestiones */}
+          {otherGestiones.length > 0 && (
+            <div className="space-y-1.5">
+              <h2 className="px-2 text-[11.5px] font-semibold uppercase tracking-wider text-slate-500">
+                {t.gestiones.otrasGestionesLabel}
+              </h2>
+
+              {/* Desktop Compact Accounting Table */}
+              <div className="hidden sm:block ck-surface rounded-[20px] overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-[13px]">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 bg-[#EFF4F2] text-[11.5px] font-semibold text-slate-600">
+                        <th className="py-2.5 px-3.5 text-left">{t.gestiones.colAnio}</th>
+                        <th className="py-2.5 px-3.5 text-left">{t.gestiones.colEstado}</th>
+                        <th className="py-2.5 px-3.5 text-right">{t.gestiones.colResultadoAnual}</th>
+                        <th className="py-2.5 px-3.5 text-right">{t.gestiones.colTcCierre}</th>
+                        <th className="py-2.5 px-3.5 text-right w-12">{t.gestiones.colAcciones}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {otherGestiones.map((g) => {
+                        const closed = isGestionClosed(g);
+                        const { resultadoBs, resultadoUsd, tcCierre } = resolveRowMetrics(g);
+                        const showClosingTc = closed && tcCierre !== null && tcCierre > 0;
+                        const yearDisplay = getGestionYearDisplay(g);
+                        const rowActions = buildRowActions(g, closed, false);
+
+                        return (
+                          <tr
+                            key={g.id}
+                            className="bg-white hover:bg-slate-50/75 transition-colors"
+                          >
+                            <td className="py-2.5 px-3.5 whitespace-nowrap">
+                              <span className="text-[14px] font-bold tabular-nums text-slate-900">
+                                {yearDisplay}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3.5 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-[12px] font-semibold ${
+                                  closed ? 'text-slate-500' : 'text-[#006B52]'
+                                }`}
+                              >
+                                {closed ? (
+                                  <Lock className="h-3.5 w-3.5 text-slate-400" />
+                                ) : (
+                                  <LockOpen className="h-3.5 w-3.5 text-[#009B70]" />
+                                )}
+                                <span>{closed ? t.gestiones.cerrada : t.gestiones.abierta}</span>
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3.5 text-right tabular-nums whitespace-nowrap">
+                              {resultadoBs !== null ? (
+                                <div className="inline-flex items-baseline justify-end gap-2">
+                                  <span
+                                    className={`font-semibold ${
+                                      resultadoBs < -0.004 ? 'text-[#DC4545]' : 'text-[#006B52]'
+                                    }`}
+                                  >
+                                    {formatAmount(resultadoBs, lang)} Bs
+                                  </span>
+                                  {resultadoUsd !== null && (
+                                    <span className="text-[11.5px] text-slate-500">
+                                      ({formatAmount(resultadoUsd, lang)} USD)
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3.5 text-right tabular-nums text-slate-600 whitespace-nowrap">
+                              {showClosingTc ? formatRate(tcCierre, lang) : ''}
+                            </td>
+                            <td className="py-1.5 px-3.5 text-right whitespace-nowrap">
+                              <ContextMenuButton
+                                items={rowActions}
+                                ariaLabel={`${t.gestiones.colAcciones} ${yearDisplay}`}
+                                cancelLabel={t.forms.cancelar}
+                                title={`${t.header.gestion} ${yearDisplay}`}
+                                triggerIcon={<MoreHorizontal className="h-4 w-4" />}
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile iOS 27 Grouped White Inset List */}
+              <div className="sm:hidden ck-surface rounded-[20px] divide-y divide-slate-100 overflow-hidden">
+                {otherGestiones.map((g) => {
+                  const closed = isGestionClosed(g);
+                  const { resultadoBs, resultadoUsd, tcCierre } = resolveRowMetrics(g);
+                  const showClosingTc = closed && tcCierre !== null && tcCierre > 0;
+                  const yearDisplay = getGestionYearDisplay(g);
+                  const rowActions = buildRowActions(g, closed, false);
+
+                  return (
+                    <div
+                      key={g.id}
+                      className="px-4 py-3.5 bg-white flex items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[16px] font-bold tabular-nums text-slate-950">
+                            {yearDisplay}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 text-[12px] font-semibold ${
+                              closed ? 'text-slate-500' : 'text-[#006B52]'
+                            }`}
+                          >
+                            {closed ? (
+                              <Lock className="h-3 w-3 text-slate-400" />
+                            ) : (
+                              <LockOpen className="h-3 w-3 text-[#009B70]" />
+                            )}
+                            <span>{closed ? t.gestiones.cerrada : t.gestiones.abierta}</span>
+                          </span>
+                        </div>
+                        {showClosingTc && (
+                          <p className="mt-0.5 text-[12px] text-slate-500 tabular-nums">
+                            {t.gestiones.tcCierreCorto} {formatRate(tcCierre, lang)}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {resultadoBs !== null && (
+                          <div className="text-right tabular-nums leading-tight">
+                            <span
+                              className={`block text-[14px] font-bold ${
+                                resultadoBs < -0.004 ? 'text-[#DC4545]' : 'text-[#006B52]'
+                              }`}
+                            >
+                              {formatAmount(resultadoBs, lang)} Bs
+                            </span>
+                            {resultadoUsd !== null && (
+                              <span className="block text-[12px] text-slate-500 mt-0.5">
+                                {formatAmount(resultadoUsd, lang)} USD
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        <ContextMenuButton
+                          items={rowActions}
+                          ariaLabel={`${t.gestiones.colAcciones} ${yearDisplay}`}
+                          cancelLabel={t.forms.cancelar}
+                          title={`${t.header.gestion} ${yearDisplay}`}
+                          triggerClassName="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 active:bg-slate-200/70 transition-colors cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </>
       )}
 
       {/* Modal: Revisión de cierre anual */}
-      {closingGestion && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-3 sm:p-4"
-          onClick={() => {
-            if (!closeExecuting && !closeVerifyingTimeout) {
-              previewAbortRef.current?.abort();
-              setClosingGestion(null);
-            }
-          }}
-        >
-          <div
-            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+      <AdaptiveModal
+        open={Boolean(closingGestion)}
+        onClose={() => {
+          previewAbortRef.current?.abort();
+          setClosingGestion(null);
+        }}
+        title={t.gestiones.cerrarTitle}
+        headerIcon={<LiquidGlassIcon icon={Lock} tone="amber" size="md" />}
+        maxWidthClass="sm:max-w-lg"
+        disableClose={closeExecuting || closeVerifyingTimeout}
+        footer={
+          <div className="w-full flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={closeExecuting || closeVerifyingTimeout}
+              onClick={() => {
+                previewAbortRef.current?.abort();
+                setClosingGestion(null);
+              }}
+              className="hidden sm:inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 min-h-[38px] text-[13px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            >
+              {t.forms.cancelar}
+            </button>
+            <button
+              type="button"
+              disabled={!canExecuteClose}
+              onClick={() => void handleExecuteClose()}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-[14px] sm:rounded-xl bg-[#009B70] px-5 py-2.5 sm:py-2 min-h-[46px] sm:min-h-[38px] text-[15px] sm:text-[13px] font-semibold text-white hover:bg-[#006B52] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {closeExecuting || closeVerifyingTimeout ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : (
+                <Check className="h-4 w-4" />
+              )}
+              <span>
+                {closeExecuting ? t.gestiones.cerrando : t.gestiones.ejecutarCierre}
+              </span>
+            </button>
+          </div>
+        }
+      >
+        {closingGestion && (
+          <div className="space-y-3.5">
+            {/* Gestión + Editable TC de cierre + Contabilizar diferencias cambiarias */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200/80 bg-[#F3F6F5] p-3.5">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">{t.gestiones.cerrarTitle}</h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">{t.gestiones.cerrarSubtitle}</p>
+                <span className="block text-[11px] font-medium text-slate-500">
+                  {t.gestiones.gestionSeleccionada}
+                </span>
+                <span className="mt-1 block text-base font-bold tabular-nums text-slate-900">
+                  {getGestionYearDisplay(closingGestion)}
+                </span>
               </div>
-              <button
-                type="button"
-                disabled={closeExecuting || closeVerifyingTimeout}
-                onClick={() => {
-                  previewAbortRef.current?.abort();
-                  setClosingGestion(null);
-                }}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
-                aria-label={t.pwa.close}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
 
-            <div className="p-4 space-y-3.5 max-h-[82vh] overflow-y-auto">
-              {/* Gestión + Editable TC de cierre + Contabilizar diferencias cambiarias */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                <div>
-                  <span className="block text-[11px] font-medium text-slate-500">
-                    {t.gestiones.gestionSeleccionada}
-                  </span>
-                  <span className="mt-1 block text-sm font-bold text-slate-900">
-                    {getGestionYearDisplay(closingGestion)}
-                  </span>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="gestion-close-tc"
-                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+              <div>
+                <label
+                  htmlFor="gestion-close-tc"
+                  className="block text-[11px] font-semibold text-slate-600 mb-1"
+                >
+                  {t.gestiones.tcCierreLabel}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="gestion-close-tc"
+                    type="text"
+                    inputMode="decimal"
+                    disabled={closeExecuting || historicalTcLoading}
+                    placeholder={t.gestiones.tcCierrePlaceholder}
+                    value={tcInputText}
+                    onChange={(e) => {
+                      setTcUserEdited(true);
+                      setCloseConfirmed(false);
+                      setTcInputText(e.target.value);
+                    }}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 tabular-nums text-xs font-semibold text-slate-900 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleManualRecalculate}
+                    disabled={previewLoading || closeExecuting || historicalTcLoading}
+                    title={t.gestiones.recalcular}
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-40"
                   >
-                    {t.gestiones.tcCierreLabel}
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      id="gestion-close-tc"
-                      type="text"
-                      inputMode="decimal"
-                      disabled={closeExecuting || historicalTcLoading}
-                      placeholder={t.gestiones.tcCierrePlaceholder}
-                      value={tcInputText}
-                      onChange={(e) => {
-                        setTcUserEdited(true);
-                        setCloseConfirmed(false);
-                        setTcInputText(e.target.value);
-                      }}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none disabled:opacity-60"
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${previewLoading ? 'animate-spin' : ''}`}
                     />
-                    <button
-                      type="button"
-                      onClick={handleManualRecalculate}
-                      disabled={previewLoading || closeExecuting || historicalTcLoading}
-                      title={t.gestiones.recalcular}
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-40"
-                    >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 ${previewLoading ? 'animate-spin' : ''}`}
-                      />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="sm:col-span-2 pt-2 border-t border-slate-200/80 space-y-2">
-                  <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={contabilizarDiferencias}
-                      disabled={closeExecuting || previewLoading}
-                      onChange={(e) => handleToggleContabilizarDiferencias(e.target.checked)}
-                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                    />
-                    <span>
-                      <span className="font-medium text-slate-900">
-                        {t.gestiones.contabilizarDiferenciasLabel}
-                      </span>
-                      <span className="block text-[11px] text-slate-500 mt-0.5">
-                        {contabilizarDiferencias
-                          ? t.gestiones.contabilizarDiferenciasHint
-                          : t.gestiones.contabilizarDiferenciasDesactivadoHint}
-                      </span>
-                    </span>
-                  </label>
-
-                  {!historicalTcLoading && historicalTcLookup?.tc !== null && historicalTcLookup?.tc !== undefined ? (
-                    <p className="text-[11px] text-slate-500">
-                      {t.gestiones.tcCierreHint}
-                      {historicalTcLookup.fecha ? (
-                        <>
-                          {' '}
-                          <span className="font-medium text-slate-600">
-                            ({t.gestiones.tcSugeridoFecha} {formatDateDisplay(historicalTcLookup.fecha)})
-                          </span>
-                        </>
-                      ) : null}
-                    </p>
-                  ) : !historicalTcLoading && historicalTcLookup?.fuente === 'none' ? (
-                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200/80 rounded-md px-2.5 py-1.5">
-                      {t.gestiones.sinTcHistoricoHint}
-                    </p>
-                  ) : null}
+                  </button>
                 </div>
               </div>
 
-              {(previewLoading || historicalTcLoading) && (
-                <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-600 shrink-0" />
-                  <span>{t.gestiones.simulando}</span>
-                </div>
-              )}
-
-              {previewError && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
-                >
-                  <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                  <div className="min-w-0 space-y-0.5">
-                    {getErrorCategoryLabel(previewError.category) && (
-                      <p className="font-semibold text-red-800">
-                        {getErrorCategoryLabel(previewError.category)}
-                      </p>
-                    )}
-                    <p className="break-words">{previewError.message}</p>
-                  </div>
-                </div>
-              )}
-
-              {!previewLoading && !historicalTcLoading && !previewError && !hasValidSimulation && (
-                <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                  <Info className="h-3.5 w-3.5 text-slate-500 shrink-0 mt-0.5" />
-                  <span>{t.gestiones.simulacionRequerida}</span>
-                </div>
-              )}
-
-              {hasValidSimulation && previewData && (
-                <div className="rounded-xl border border-slate-200 overflow-hidden">
-                  <table className="w-full border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                        <th className="py-2 px-3 text-left">{t.resultados.cuenta}</th>
-                        <th className="py-2 px-3 text-right w-28">Bs</th>
-                        <th className="py-2 px-3 text-right w-28">USD</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {previewData.totalIngresosBs !== null &&
-                        previewData.totalIngresosBs !== undefined && (
-                          <tr>
-                            <td className="py-2 px-3 text-slate-700">
-                              {t.gestiones.totalIngresos}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                              {formatAmount(previewData.totalIngresosBs, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                              {formatAmount(previewData.totalIngresosUsd, lang)}
-                            </td>
-                          </tr>
-                        )}
-                      {previewData.totalGastosBs !== null &&
-                        previewData.totalGastosBs !== undefined && (
-                          <tr>
-                            <td className="py-2 px-3 text-slate-700">
-                              {t.gestiones.totalGastos}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                              {formatAmount(previewData.totalGastosBs, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                              {formatAmount(previewData.totalGastosUsd, lang)}
-                            </td>
-                          </tr>
-                        )}
-                      <tr>
-                        <td className="py-2 px-3 text-slate-700">{t.gestiones.gananciasCambio}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                          {formatAmount(previewData.gananciaCambioBs, lang)}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                          {formatAmount(previewData.gananciaCambioUsd, lang)}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="py-2 px-3 text-slate-700">{t.gestiones.perdidasCambio}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                          {formatAmount(previewData.perdidaCambioBs, lang)}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                          {formatAmount(previewData.perdidaCambioUsd, lang)}
-                        </td>
-                      </tr>
-                      {previewData.resultadoCambioNetoBs !== null &&
-                        previewData.resultadoCambioNetoBs !== undefined && (
-                          <tr className="bg-slate-50/40">
-                            <td className="py-2 px-3 text-slate-700">
-                              {t.gestiones.diferenciaCambioNeta}
-                              {previewData.cuentasRevaluadas !== null &&
-                              previewData.cuentasRevaluadas !== undefined ? (
-                                <span className="ml-1.5 text-[10px] text-slate-500">
-                                  ({previewData.cuentasRevaluadas} {t.gestiones.cuentasRevaluadas.toLowerCase()})
-                                </span>
-                              ) : null}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                              {formatAmount(previewData.resultadoCambioNetoBs, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                              {formatAmount(previewData.resultadoCambioNetoUsd, lang)}
-                            </td>
-                          </tr>
-                        )}
-                      <tr className="bg-slate-50/70 font-medium">
-                        <td className="py-2 px-3 text-slate-800">
-                          {t.gestiones.resultadoAntesCierre}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                          {formatAmount(previewData.resultadoAntesCierreBs, lang)}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">
-                          {formatAmount(previewData.resultadoAntesCierreUsd, lang)}
-                        </td>
-                      </tr>
-                      {previewData.resultadoConCambioBs !== null &&
-                        previewData.resultadoConCambioBs !== undefined && (
-                          <tr>
-                            <td className="py-2 px-3 text-slate-700">
-                              {t.gestiones.resultadoConCambio}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                              {formatAmount(previewData.resultadoConCambioBs, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                              {formatAmount(previewData.resultadoConCambioUsd, lang)}
-                            </td>
-                          </tr>
-                        )}
-                      {previewData.deboIglesiaBs !== null &&
-                        previewData.deboIglesiaBs !== undefined && (
-                          <tr>
-                            <td className="py-2 px-3 text-slate-700">
-                              {t.gestiones.deboIglesia}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                              {formatAmount(previewData.deboIglesiaBs, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                              {formatAmount(previewData.deboIglesiaUsd, lang)}
-                            </td>
-                          </tr>
-                        )}
-                      {previewData.entregadoIglesiaBs !== null &&
-                        previewData.entregadoIglesiaBs !== undefined && (
-                          <tr>
-                            <td className="py-2 px-3 text-slate-700">
-                              {t.gestiones.entregadoIglesia}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                              {formatAmount(previewData.entregadoIglesiaBs, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                              {formatAmount(previewData.entregadoIglesiaUsd, lang)}
-                            </td>
-                          </tr>
-                        )}
-                      {previewData.ajusteIglesiaAnteriorBs !== null &&
-                        previewData.ajusteIglesiaAnteriorBs !== undefined &&
-                        Math.abs(previewData.ajusteIglesiaAnteriorBs) >= 0.005 && (
-                          <tr>
-                            <td className="py-2 px-3 text-slate-700">
-                              {t.iglesia.ajusteGestionesAnteriores}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                              {previewData.ajusteIglesiaAnteriorBs > 0 ? '+' : ''}
-                              {formatAmount(previewData.ajusteIglesiaAnteriorBs, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                              {previewData.ajusteIglesiaAnteriorUsd !== null &&
-                              previewData.ajusteIglesiaAnteriorUsd !== undefined
-                                ? formatAmount(previewData.ajusteIglesiaAnteriorUsd, lang)
-                                : parsedCloseTc && parsedCloseTc > 0
-                                  ? formatAmount(
-                                      Math.round((previewData.ajusteIglesiaAnteriorBs / parsedCloseTc) * 100) / 100,
-                                      lang
-                                    )
-                                  : '—'}
-                            </td>
-                          </tr>
-                        )}
-                      <tr>
-                        <td className="py-2 px-3 text-slate-700">{t.gestiones.pendienteIglesia}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                          {formatAmount(previewData.pendienteIglesiaBs, lang)}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                          {formatAmount(previewData.pendienteIglesiaUsd, lang)}
-                        </td>
-                      </tr>
-                      {previewData.saldoFavorIglesiaBs !== null &&
-                        previewData.saldoFavorIglesiaBs !== undefined &&
-                        previewData.saldoFavorIglesiaBs >= 0.005 && (
-                          <tr className="bg-emerald-50/40">
-                            <td className="py-2 px-3 text-emerald-800 font-medium">
-                              {t.iglesia.saldoFavor}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums font-medium text-emerald-800">
-                              {formatAmount(previewData.saldoFavorIglesiaBs, lang)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-700">
-                              {previewData.saldoFavorIglesiaUsd !== null &&
-                              previewData.saldoFavorIglesiaUsd !== undefined
-                                ? formatAmount(previewData.saldoFavorIglesiaUsd, lang)
-                                : parsedCloseTc && parsedCloseTc > 0
-                                  ? formatAmount(
-                                      Math.round((previewData.saldoFavorIglesiaBs / parsedCloseTc) * 100) / 100,
-                                      lang
-                                    )
-                                  : '—'}
-                            </td>
-                          </tr>
-                        )}
-                      {previewData.extraImportes &&
-                        previewData.extraImportes.map((extra) => (
-                          <tr key={extra.clave}>
-                            <td className="py-2 px-3 text-slate-700">{extra.etiqueta}</td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900">
-                              {extra.valorBs !== null ? formatAmount(extra.valorBs, lang) : '—'}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                              {extra.valorUsd !== null ? formatAmount(extra.valorUsd, lang) : '—'}
-                            </td>
-                          </tr>
-                        ))}
-                      <tr className="border-t-2 border-emerald-600 bg-emerald-50/60 font-bold">
-                        <td className="py-2.5 px-3 text-slate-900">
-                          {t.gestiones.resultadoAnualDefinitivo}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-950">
-                          {formatAmount(previewData.resultadoAnualBs, lang)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-800">
-                          {formatAmount(previewData.resultadoAnualUsd, lang)}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {closeWarnings.length > 0 && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 space-y-1">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
-                    <Info className="h-3.5 w-3.5 text-amber-700 shrink-0" />
-                    <span>{t.gestiones.advertenciasTitle}</span>
-                  </div>
-                  <ul className="list-disc pl-5 text-[11px] text-amber-900 space-y-0.5">
-                    {closeWarnings.map((w, idx) => (
-                      <li key={idx}>{w}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {hasCloseImpediments && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 space-y-1.5"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-red-800">
-                    <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" />
-                    <span>{t.gestiones.impedimentosTitle}</span>
-                  </div>
-                  {closeImpediments.length > 0 ? (
-                    <ul className="list-disc pl-5 text-[11px] text-red-800 space-y-0.5">
-                      {closeImpediments.map((imp, idx) => (
-                        <li key={`${imp.codigo || 'imp'}-${idx}`}>
-                          {translateBackendValidationMessage(imp.mensaje, imp.codigo, lang)}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-[11px] text-red-800">{t.gestiones.impedimentosBlocked}</p>
-                  )}
-                </div>
-              )}
-
-              {closeVerifyingTimeout && (
-                <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-700 shrink-0" />
-                  <span>{t.gestiones.verificandoEstadoServidor}</span>
-                </div>
-              )}
-
-              {closeError && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 space-y-2"
-                >
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                    <div className="min-w-0 space-y-0.5">
-                      {getErrorCategoryLabel(closeError.category) && (
-                        <p className="font-semibold text-red-800">
-                          {getErrorCategoryLabel(closeError.category)}
-                        </p>
-                      )}
-                      <p className="break-words">{closeError.message}</p>
-                    </div>
-                  </div>
-                  {closePendingConfirmation && closingGestion && (
-                    <div className="pl-6">
-                      <button
-                        type="button"
-                        disabled={closeVerifyingTimeout}
-                        onClick={() => void handleVerifyCloseStateOnServer(closingGestion)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-red-800 hover:bg-red-50 cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw className={`h-3 w-3 ${closeVerifyingTimeout ? 'animate-spin' : ''}`} />
-                        <span>{t.gestiones.verificarEstadoBtn}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {serverAllowsClose && (
-                <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs text-slate-700 cursor-pointer select-none">
+              <div className="sm:col-span-2 pt-2.5 border-t border-slate-200/75 space-y-2">
+                <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none">
                   <input
                     type="checkbox"
-                    checked={closeConfirmed}
-                    disabled={closeExecuting || closeVerifyingTimeout || previewLoading}
-                    onChange={(e) => setCloseConfirmed(e.target.checked)}
-                    className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    checked={contabilizarDiferencias}
+                    disabled={closeExecuting || previewLoading}
+                    onChange={(e) => handleToggleContabilizarDiferencias(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#009B70]"
                   />
-                  <span>{t.gestiones.confirmCheckLabel}</span>
+                  <span>
+                    <span className="font-semibold text-slate-900">
+                      {t.gestiones.contabilizarDiferenciasLabel}
+                    </span>
+                    <span className="block text-[11px] text-slate-500 mt-0.5">
+                      {contabilizarDiferencias
+                        ? t.gestiones.contabilizarDiferenciasHint
+                        : t.gestiones.contabilizarDiferenciasDesactivadoHint}
+                    </span>
+                  </span>
                 </label>
-              )}
+
+                {!historicalTcLoading && historicalTcLookup?.tc !== null && historicalTcLookup?.tc !== undefined ? (
+                  <p className="text-[11px] text-slate-500">
+                    {t.gestiones.tcCierreHint}
+                    {historicalTcLookup.fecha ? (
+                      <>
+                        {' '}
+                        <span className="font-medium text-slate-600">
+                          ({t.gestiones.tcSugeridoFecha} {formatDateDisplay(historicalTcLookup.fecha)})
+                        </span>
+                      </>
+                    ) : null}
+                  </p>
+                ) : !historicalTcLoading && historicalTcLookup?.fuente === 'none' ? (
+                  <p className="text-[11px] text-[#9A6300] bg-[#E89B19]/12 border border-[#E89B19]/30 rounded-xl px-3 py-2">
+                    {t.gestiones.sinTcHistoricoHint}
+                  </p>
+                ) : null}
+              </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
-              <button
-                type="button"
-                disabled={closeExecuting || closeVerifyingTimeout}
-                onClick={() => {
-                  previewAbortRef.current?.abort();
-                  setClosingGestion(null);
-                }}
-                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-              >
-                {t.forms.cancelar}
-              </button>
-              <button
-                type="button"
-                disabled={!canExecuteClose}
-                onClick={() => void handleExecuteClose()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                {closeExecuting || closeVerifyingTimeout ? (
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Check className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {closeExecuting ? t.gestiones.cerrando : t.gestiones.ejecutarCierre}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Reabrir gestión cerrada */}
-      {reopeningGestion && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-3 sm:p-4"
-          onClick={() => {
-            if (!reopenExecuting && !reopenVerifyingTimeout) setReopeningGestion(null);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">{t.gestiones.reabrirTitle}</h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">{t.gestiones.reabrirSubtitle}</p>
+            {(previewLoading || historicalTcLoading) && (
+              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-[#F3F6F5] px-3 py-2.5 text-xs text-slate-600">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#009B70] shrink-0" />
+                <span>{t.gestiones.simulando}</span>
               </div>
-              <button
-                type="button"
-                disabled={reopenExecuting || reopenVerifyingTimeout}
-                onClick={() => setReopeningGestion(null)}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
-                aria-label={t.pwa.close}
+            )}
+
+            {previewError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3 py-2.5 text-xs text-[#B83232]"
               >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-3.5">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 flex items-center justify-between text-xs">
-                <span className="text-slate-500">{t.gestiones.gestionSeleccionada}</span>
-                <span className="font-bold text-slate-900">
-                  {getGestionYearDisplay(reopeningGestion)}
-                </span>
-              </div>
-
-              <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
-                <Info className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
-                <span>{t.gestiones.reabrirAviso}</span>
-              </div>
-
-              {reopenVerifyingTimeout && (
-                <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-700 shrink-0" />
-                  <span>{t.gestiones.verificandoEstadoServidor}</span>
+                <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-0.5">
+                  {getErrorCategoryLabel(previewError.category) && (
+                    <p className="font-semibold text-[#9E2424]">
+                      {getErrorCategoryLabel(previewError.category)}
+                    </p>
+                  )}
+                  <p className="break-words">{previewError.message}</p>
                 </div>
-              )}
+              </div>
+            )}
 
-              {reopenImpediments.length > 0 && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 space-y-1"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-red-800">
-                    <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" />
-                    <span>{t.gestiones.impedimentosTitle}</span>
-                  </div>
-                  <ul className="list-disc pl-5 text-[11px] text-red-800 space-y-0.5">
-                    {reopenImpediments.map((msg, idx) => (
-                      <li key={idx}>{msg}</li>
+            {!previewLoading && !historicalTcLoading && !previewError && !hasValidSimulation && (
+              <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-[#F3F6F5] px-3 py-2.5 text-xs text-slate-600">
+                <Info className="h-3.5 w-3.5 text-slate-500 shrink-0 mt-0.5" />
+                <span>{t.gestiones.simulacionRequerida}</span>
+              </div>
+            )}
+
+            {hasValidSimulation && previewData && (
+              <div className="rounded-xl border border-slate-200/90 overflow-hidden bg-white">
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
+                      <th className="py-2 px-3 text-left">{t.resultados.cuenta}</th>
+                      <th className="py-2 px-2.5 text-right">Bs</th>
+                      <th className="py-2 px-2.5 text-right">USD</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {previewData.totalIngresosBs !== null &&
+                      previewData.totalIngresosBs !== undefined && (
+                        <tr>
+                          <td className="py-2 px-3 text-slate-700">
+                            {t.gestiones.totalIngresos}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-[#006B52] font-medium">
+                            {formatAmount(previewData.totalIngresosBs, lang)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                            {formatAmount(previewData.totalIngresosUsd, lang)}
+                          </td>
+                        </tr>
+                      )}
+                    {previewData.totalGastosBs !== null &&
+                      previewData.totalGastosBs !== undefined && (
+                        <tr>
+                          <td className="py-2 px-3 text-slate-700">
+                            {t.gestiones.totalGastos}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-[#DC4545] font-medium">
+                            {formatAmount(previewData.totalGastosBs, lang)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                            {formatAmount(previewData.totalGastosUsd, lang)}
+                          </td>
+                        </tr>
+                      )}
+                    <tr>
+                      <td className="py-2 px-3 text-slate-700">{t.gestiones.gananciasCambio}</td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-slate-900">
+                        {formatAmount(previewData.gananciaCambioBs, lang)}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                        {formatAmount(previewData.gananciaCambioUsd, lang)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2 px-3 text-slate-700">{t.gestiones.perdidasCambio}</td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-slate-900">
+                        {formatAmount(previewData.perdidaCambioBs, lang)}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                        {formatAmount(previewData.perdidaCambioUsd, lang)}
+                      </td>
+                    </tr>
+                    {previewData.resultadoCambioNetoBs !== null &&
+                      previewData.resultadoCambioNetoBs !== undefined && (
+                        <tr className="bg-slate-50/50">
+                          <td className="py-2 px-3 text-slate-700">
+                            {t.gestiones.diferenciaCambioNeta}
+                            {previewData.cuentasRevaluadas !== null &&
+                            previewData.cuentasRevaluadas !== undefined ? (
+                              <span className="ml-1.5 text-[10px] text-slate-500">
+                                ({previewData.cuentasRevaluadas} {t.gestiones.cuentasRevaluadas.toLowerCase()})
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-900">
+                            {formatAmount(previewData.resultadoCambioNetoBs, lang)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                            {formatAmount(previewData.resultadoCambioNetoUsd, lang)}
+                          </td>
+                        </tr>
+                      )}
+                    <tr className="bg-[#EFF4F2]/55 font-medium">
+                      <td className="py-2 px-3 text-slate-800">
+                        {t.gestiones.resultadoAntesCierre}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-slate-900">
+                        {formatAmount(previewData.resultadoAntesCierreBs, lang)}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-slate-600">
+                        {formatAmount(previewData.resultadoAntesCierreUsd, lang)}
+                      </td>
+                    </tr>
+                    {previewData.resultadoConCambioBs !== null &&
+                      previewData.resultadoConCambioBs !== undefined && (
+                        <tr>
+                          <td className="py-2 px-3 text-slate-700">
+                            {t.gestiones.resultadoConCambio}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-900">
+                            {formatAmount(previewData.resultadoConCambioBs, lang)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                            {formatAmount(previewData.resultadoConCambioUsd, lang)}
+                          </td>
+                        </tr>
+                      )}
+                    {previewData.deboIglesiaBs !== null &&
+                      previewData.deboIglesiaBs !== undefined && (
+                        <tr>
+                          <td className="py-2 px-3 text-slate-700">
+                            {t.gestiones.deboIglesia}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-900">
+                            {formatAmount(previewData.deboIglesiaBs, lang)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                            {formatAmount(previewData.deboIglesiaUsd, lang)}
+                          </td>
+                        </tr>
+                      )}
+                    {previewData.entregadoIglesiaBs !== null &&
+                      previewData.entregadoIglesiaBs !== undefined && (
+                        <tr>
+                          <td className="py-2 px-3 text-slate-700">
+                            {t.gestiones.entregadoIglesia}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-900">
+                            {formatAmount(previewData.entregadoIglesiaBs, lang)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                            {formatAmount(previewData.entregadoIglesiaUsd, lang)}
+                          </td>
+                        </tr>
+                      )}
+                    {previewData.ajusteIglesiaAnteriorBs !== null &&
+                      previewData.ajusteIglesiaAnteriorBs !== undefined &&
+                      Math.abs(previewData.ajusteIglesiaAnteriorBs) >= 0.005 && (
+                        <tr>
+                          <td className="py-2 px-3 text-slate-700">
+                            {t.iglesia.ajusteGestionesAnteriores}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-900">
+                            {previewData.ajusteIglesiaAnteriorBs > 0 ? '+' : ''}
+                            {formatAmount(previewData.ajusteIglesiaAnteriorBs, lang)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                            {previewData.ajusteIglesiaAnteriorUsd !== null &&
+                            previewData.ajusteIglesiaAnteriorUsd !== undefined
+                              ? formatAmount(previewData.ajusteIglesiaAnteriorUsd, lang)
+                              : parsedCloseTc && parsedCloseTc > 0
+                                ? formatAmount(
+                                    Math.round((previewData.ajusteIglesiaAnteriorBs / parsedCloseTc) * 100) / 100,
+                                    lang
+                                  )
+                                : '—'}
+                          </td>
+                        </tr>
+                      )}
+                    <tr>
+                      <td className="py-2 px-3 text-slate-700">{t.gestiones.pendienteIglesia}</td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-[#B46E00] font-medium">
+                        {formatAmount(previewData.pendienteIglesiaBs, lang)}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                        {formatAmount(previewData.pendienteIglesiaUsd, lang)}
+                      </td>
+                    </tr>
+                    {previewData.saldoFavorIglesiaBs !== null &&
+                      previewData.saldoFavorIglesiaBs !== undefined &&
+                      previewData.saldoFavorIglesiaBs >= 0.005 && (
+                        <tr className="bg-[#E5F5ED]/45">
+                          <td className="py-2 px-3 text-[#006B52] font-medium">
+                            {t.iglesia.saldoFavor}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums font-medium text-[#006B52]">
+                            {formatAmount(previewData.saldoFavorIglesiaBs, lang)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-[#009B70]">
+                            {previewData.saldoFavorIglesiaUsd !== null &&
+                            previewData.saldoFavorIglesiaUsd !== undefined
+                              ? formatAmount(previewData.saldoFavorIglesiaUsd, lang)
+                              : parsedCloseTc && parsedCloseTc > 0
+                                ? formatAmount(
+                                    Math.round((previewData.saldoFavorIglesiaBs / parsedCloseTc) * 100) / 100,
+                                    lang
+                                  )
+                                : '—'}
+                          </td>
+                        </tr>
+                      )}
+                    {previewData.extraImportes &&
+                      previewData.extraImportes.map((extra) => (
+                        <tr key={extra.clave}>
+                          <td className="py-2 px-3 text-slate-700">{extra.etiqueta}</td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-900">
+                            {extra.valorBs !== null ? formatAmount(extra.valorBs, lang) : '—'}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-slate-500">
+                            {extra.valorUsd !== null ? formatAmount(extra.valorUsd, lang) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    <tr className="border-t-2 border-[#009B70] bg-[#E5F5ED]/75 font-bold">
+                      <td className="py-2.5 px-3 text-slate-900">
+                        {t.gestiones.resultadoAnualDefinitivo}
+                      </td>
+                      <td
+                        className={`py-2.5 px-2.5 text-right tabular-nums ${
+                          (previewData.resultadoAnualBs ?? 0) < -0.004
+                            ? 'text-[#DC4545]'
+                            : 'text-[#006B52]'
+                        }`}
+                      >
+                        {formatAmount(previewData.resultadoAnualBs, lang)}
+                      </td>
+                      <td
+                        className={`py-2.5 px-2.5 text-right tabular-nums ${
+                          (previewData.resultadoAnualBs ?? 0) < -0.004
+                            ? 'text-[#DC4545]'
+                            : 'text-[#009B70]'
+                        }`}
+                      >
+                        {formatAmount(previewData.resultadoAnualUsd, lang)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {closeWarnings.length > 0 && (
+              <div className="rounded-xl border border-[#E89B19]/35 bg-[#E89B19]/10 px-3 py-2.5 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#8A5800]">
+                  <Info className="h-3.5 w-3.5 text-[#E89B19] shrink-0" />
+                  <span>{t.gestiones.advertenciasTitle}</span>
+                </div>
+                <ul className="list-disc pl-5 text-[11px] text-[#8A5800] space-y-0.5">
+                  {closeWarnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {hasCloseImpediments && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3 py-2.5 space-y-1.5"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#B83232]">
+                  <AlertTriangle className="h-3.5 w-3.5 text-[#DC4545] shrink-0" />
+                  <span>{t.gestiones.impedimentosTitle}</span>
+                </div>
+                {closeImpediments.length > 0 ? (
+                  <ul className="list-disc pl-5 text-[11px] text-[#B83232] space-y-0.5">
+                    {closeImpediments.map((imp, idx) => (
+                      <li key={`${imp.codigo || 'imp'}-${idx}`}>
+                        {translateBackendValidationMessage(imp.mensaje, imp.codigo, lang)}
+                      </li>
                     ))}
                   </ul>
-                </div>
-              )}
+                ) : (
+                  <p className="text-[11px] text-[#B83232]">{t.gestiones.impedimentosBlocked}</p>
+                )}
+              </div>
+            )}
 
-              {reopenError && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 space-y-2"
-                >
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                    <div className="min-w-0 space-y-0.5">
-                      {getErrorCategoryLabel(reopenError.category) && (
-                        <p className="font-semibold text-red-800">
-                          {getErrorCategoryLabel(reopenError.category)}
-                        </p>
-                      )}
-                      <p className="break-words">{reopenError.message}</p>
-                    </div>
+            {closeVerifyingTimeout && (
+              <div className="flex items-center gap-2 rounded-xl border border-[#E89B19]/35 bg-[#E89B19]/10 px-3 py-2 text-xs text-[#8A5800]">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#E89B19] shrink-0" />
+                <span>{t.gestiones.verificandoEstadoServidor}</span>
+              </div>
+            )}
+
+            {closeError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3 py-2.5 text-xs text-[#B83232] space-y-2"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-0.5">
+                    {getErrorCategoryLabel(closeError.category) && (
+                      <p className="font-semibold text-[#9E2424]">
+                        {getErrorCategoryLabel(closeError.category)}
+                      </p>
+                    )}
+                    <p className="break-words">{closeError.message}</p>
                   </div>
-                  {reopenPendingConfirmation && (
-                    <div className="pl-6">
-                      <button
-                        type="button"
-                        disabled={reopenVerifyingTimeout}
-                        onClick={() => void handleVerifyReopenStateOnServer(reopeningGestion)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-red-800 hover:bg-red-50 cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw className={`h-3 w-3 ${reopenVerifyingTimeout ? 'animate-spin' : ''}`} />
-                        <span>{t.gestiones.verificarEstadoBtn}</span>
-                      </button>
-                    </div>
-                  )}
                 </div>
-              )}
+                {closePendingConfirmation && closingGestion && (
+                  <div className="pl-6">
+                    <button
+                      type="button"
+                      disabled={closeVerifyingTimeout}
+                      onClick={() => void handleVerifyCloseStateOnServer(closingGestion)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#DC4545]/35 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#B83232] hover:bg-[#DC4545]/8 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${closeVerifyingTimeout ? 'animate-spin' : ''}`} />
+                      <span>{t.gestiones.verificarEstadoBtn}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
-              <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs text-slate-700 cursor-pointer select-none">
+            {serverAllowsClose && (
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-[#F3F6F5] px-3.5 py-2.5 text-xs text-slate-700 cursor-pointer select-none">
                 <input
                   type="checkbox"
-                  checked={reopenConfirmed}
-                  disabled={reopenExecuting || reopenVerifyingTimeout}
-                  onChange={(e) => setReopenConfirmed(e.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  checked={closeConfirmed}
+                  disabled={closeExecuting || closeVerifyingTimeout || previewLoading}
+                  onChange={(e) => setCloseConfirmed(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#009B70]"
                 />
-                <span>{t.gestiones.confirmReopenCheck}</span>
+                <span>{t.gestiones.confirmCheckLabel}</span>
               </label>
+            )}
+          </div>
+        )}
+      </AdaptiveModal>
+
+      {/* Modal: Reabrir gestión cerrada */}
+      <AdaptiveModal
+        open={Boolean(reopeningGestion)}
+        onClose={() => setReopeningGestion(null)}
+        title={t.gestiones.reabrirTitle}
+        headerIcon={<LiquidGlassIcon icon={LockOpen} tone="orange" size="md" />}
+        maxWidthClass="sm:max-w-md"
+        disableClose={reopenExecuting || reopenVerifyingTimeout}
+        footer={
+          <div className="w-full flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={reopenExecuting || reopenVerifyingTimeout}
+              onClick={() => setReopeningGestion(null)}
+              className="hidden sm:inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 min-h-[38px] text-[13px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            >
+              {t.forms.cancelar}
+            </button>
+            <button
+              type="button"
+              disabled={!reopenConfirmed || reopenExecuting || reopenVerifyingTimeout || reopenPendingConfirmation}
+              onClick={() => void handleExecuteReopen()}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-[14px] sm:rounded-xl bg-[#E89B19] px-5 py-2.5 sm:py-2 min-h-[46px] sm:min-h-[38px] text-[15px] sm:text-[13px] font-semibold text-white hover:bg-[#CF860C] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {reopenExecuting || reopenVerifyingTimeout ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : (
+                <LockOpen className="h-4 w-4" />
+              )}
+              <span>
+                {reopenExecuting ? t.gestiones.reabriendo : t.gestiones.confirmarReaperturaBtn}
+              </span>
+            </button>
+          </div>
+        }
+      >
+        {reopeningGestion && (
+          <div className="space-y-3.5">
+            <div className="rounded-xl border border-slate-200/80 bg-[#F3F6F5] px-3.5 py-2.5 flex items-center justify-between text-xs">
+              <span className="text-slate-500">{t.gestiones.gestionSeleccionada}</span>
+              <span className="font-bold tabular-nums text-slate-900">
+                {getGestionYearDisplay(reopeningGestion)}
+              </span>
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
-              <button
-                type="button"
-                disabled={reopenExecuting || reopenVerifyingTimeout}
-                onClick={() => setReopeningGestion(null)}
-                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-              >
-                {t.forms.cancelar}
-              </button>
-              <button
-                type="button"
-                disabled={!reopenConfirmed || reopenExecuting || reopenVerifyingTimeout || reopenPendingConfirmation}
-                onClick={() => void handleExecuteReopen()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                {reopenExecuting || reopenVerifyingTimeout ? (
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <LockOpen className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {reopenExecuting ? t.gestiones.reabriendo : t.gestiones.confirmarReaperturaBtn}
-                </span>
-              </button>
+            <div className="flex items-start gap-2 rounded-xl border border-[#E89B19]/35 bg-[#E89B19]/10 px-3.5 py-2.5 text-xs text-[#8A5800]">
+              <Info className="h-4 w-4 text-[#E89B19] shrink-0 mt-0.5" />
+              <span>{t.gestiones.reabrirAviso}</span>
             </div>
+
+            {reopenVerifyingTimeout && (
+              <div className="flex items-center gap-2 rounded-xl border border-[#E89B19]/35 bg-[#E89B19]/10 px-3 py-2 text-xs text-[#8A5800]">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#E89B19] shrink-0" />
+                <span>{t.gestiones.verificandoEstadoServidor}</span>
+              </div>
+            )}
+
+            {reopenImpediments.length > 0 && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3 py-2.5 space-y-1"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#B83232]">
+                  <AlertTriangle className="h-3.5 w-3.5 text-[#DC4545] shrink-0" />
+                  <span>{t.gestiones.impedimentosTitle}</span>
+                </div>
+                <ul className="list-disc pl-5 text-[11px] text-[#B83232] space-y-0.5">
+                  {reopenImpediments.map((msg, idx) => (
+                    <li key={idx}>{msg}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {reopenError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3 py-2.5 text-xs text-[#B83232] space-y-2"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-0.5">
+                    {getErrorCategoryLabel(reopenError.category) && (
+                      <p className="font-semibold text-[#9E2424]">
+                        {getErrorCategoryLabel(reopenError.category)}
+                      </p>
+                    )}
+                    <p className="break-words">{reopenError.message}</p>
+                  </div>
+                </div>
+                {reopenPendingConfirmation && (
+                  <div className="pl-6">
+                    <button
+                      type="button"
+                      disabled={reopenVerifyingTimeout}
+                      onClick={() => void handleVerifyReopenStateOnServer(reopeningGestion)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#DC4545]/35 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#B83232] hover:bg-[#DC4545]/8 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${reopenVerifyingTimeout ? 'animate-spin' : ''}`} />
+                      <span>{t.gestiones.verificarEstadoBtn}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-[#F3F6F5] px-3.5 py-2.5 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={reopenConfirmed}
+                disabled={reopenExecuting || reopenVerifyingTimeout}
+                onChange={(e) => setReopenConfirmed(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#009B70]"
+              />
+              <span>{t.gestiones.confirmReopenCheck}</span>
+            </label>
           </div>
-        </div>
-      )}
+        )}
+      </AdaptiveModal>
 
       {/* Modal: Eliminar gestión vacía */}
-      {deletingGestion && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-3 sm:p-4"
-          onClick={() => {
-            if (!deleteExecuting && !deleteVerifyingTimeout) setDeletingGestion(null);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">{t.gestiones.eliminarTitle}</h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">{t.gestiones.eliminarSubtitle}</p>
-              </div>
-              <button
-                type="button"
-                disabled={deleteExecuting || deleteVerifyingTimeout}
-                onClick={() => setDeletingGestion(null)}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
-                aria-label={t.pwa.close}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-3.5">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 flex items-center justify-between text-xs">
-                <span className="text-slate-500">{t.gestiones.gestionSeleccionada}</span>
-                <span className="font-bold font-mono text-slate-900">
-                  {getGestionYearDisplay(deletingGestion)}
-                </span>
-              </div>
-
-              <div className="flex items-start gap-2 rounded-lg border border-red-200/90 bg-red-50/70 px-3 py-2.5 text-xs text-red-900">
-                <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                <span>
-                  {formatDeleteConfirmationMessage(
-                    t.gestiones.eliminarConfirmDesc,
-                    getGestionYearDisplay(deletingGestion)
-                  )}
-                </span>
-              </div>
-
-              {deleteVerifyingTimeout && (
-                <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-700 shrink-0" />
-                  <span>{t.gestiones.verificandoEstadoServidor}</span>
-                </div>
+      <AdaptiveModal
+        open={Boolean(deletingGestion)}
+        onClose={() => setDeletingGestion(null)}
+        title={t.gestiones.eliminarTitle}
+        headerIcon={<LiquidGlassIcon icon={Trash2} tone="red" size="md" />}
+        maxWidthClass="sm:max-w-md"
+        disableClose={deleteExecuting || deleteVerifyingTimeout}
+        footer={
+          <div className="w-full flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={deleteExecuting || deleteVerifyingTimeout}
+              onClick={() => setDeletingGestion(null)}
+              className="hidden sm:inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 min-h-[38px] text-[13px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            >
+              {t.forms.cancelar}
+            </button>
+            <button
+              type="button"
+              disabled={deleteExecuting || deleteVerifyingTimeout || deletePendingConfirmation}
+              onClick={() => void handleExecuteDelete()}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-[14px] sm:rounded-xl bg-[#DC4545] px-5 py-2.5 sm:py-2 min-h-[46px] sm:min-h-[38px] text-[15px] sm:text-[13px] font-semibold text-white hover:bg-[#B83232] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {deleteExecuting || deleteVerifyingTimeout ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : (
+                <Trash2 className="h-4 w-4" />
               )}
-
-              {deleteError && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 space-y-2"
-                >
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                    <div className="min-w-0 space-y-0.5">
-                      {getErrorCategoryLabel(deleteError.category) && (
-                        <p className="font-semibold text-red-800">
-                          {getErrorCategoryLabel(deleteError.category)}
-                        </p>
-                      )}
-                      <p className="break-words">{deleteError.message}</p>
-                    </div>
-                  </div>
-                  {deletePendingConfirmation && (
-                    <div className="pl-6">
-                      <button
-                        type="button"
-                        disabled={deleteVerifyingTimeout}
-                        onClick={() => void handleVerifyDeleteStateOnServer(deletingGestion)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-red-800 hover:bg-red-50 cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw className={`h-3 w-3 ${deleteVerifyingTimeout ? 'animate-spin' : ''}`} />
-                        <span>{t.gestiones.verificarEstadoBtn}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
-              <button
-                type="button"
-                disabled={deleteExecuting || deleteVerifyingTimeout}
-                onClick={() => setDeletingGestion(null)}
-                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-              >
-                {t.forms.cancelar}
-              </button>
-              <button
-                type="button"
-                disabled={deleteExecuting || deleteVerifyingTimeout || deletePendingConfirmation}
-                onClick={() => void handleExecuteDelete()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                {deleteExecuting || deleteVerifyingTimeout ? (
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Trash2 className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {deleteExecuting ? t.gestiones.eliminando : t.gestiones.eliminarBtn}
-                </span>
-              </button>
-            </div>
+              <span>
+                {deleteExecuting ? t.gestiones.eliminando : t.gestiones.eliminarBtn}
+              </span>
+            </button>
           </div>
-        </div>
-      )}
-      {/* Modal: Crear nueva gestión */}
-      {createModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-3 sm:p-4"
-          onClick={() => {
-            if (!createExecuting && !createVerifyingTimeout) setCreateModalOpen(false);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">{t.gestiones.crearTitle}</h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">{t.gestiones.crearSubtitle}</p>
-              </div>
-              <button
-                type="button"
-                disabled={createExecuting || createVerifyingTimeout}
-                onClick={() => setCreateModalOpen(false)}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
-                aria-label={t.pwa.close}
-              >
-                <X className="h-4 w-4" />
-              </button>
+        }
+      >
+        {deletingGestion && (
+          <div className="space-y-3.5">
+            <div className="rounded-xl border border-slate-200/80 bg-[#F3F6F5] px-3.5 py-2.5 flex items-center justify-between text-xs">
+              <span className="text-slate-500">{t.gestiones.gestionSeleccionada}</span>
+              <span className="font-bold tabular-nums text-slate-900">
+                {getGestionYearDisplay(deletingGestion)}
+              </span>
             </div>
 
-            <form onSubmit={(e) => void handleExecuteCreate(e)}>
-              <div className="p-4 space-y-3.5">
-                <div>
-                  <label
-                    htmlFor="gestion-create-year"
-                    className="block text-[11.5px] font-semibold text-slate-700 mb-1"
-                  >
-                    {t.gestiones.anioLabel}
-                  </label>
-                  <input
-                    id="gestion-create-year"
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={4}
-                    autoFocus
-                    disabled={createExecuting || createVerifyingTimeout}
-                    placeholder={t.gestiones.anioPlaceholder}
-                    value={createYearText}
-                    onChange={(e) => {
-                      const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
-                      setCreateYearText(digits);
-                      setCreateError(null);
-                      setCreatePendingConfirmation(false);
-                    }}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none disabled:opacity-60"
-                  />
-                  <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
-                    {t.gestiones.anioSugeridoHint}
-                  </p>
-                </div>
-
-                {createVerifyingTimeout && (
-                  <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-700 shrink-0" />
-                    <span>{t.gestiones.verificandoEstadoServidor}</span>
-                  </div>
+            <div className="flex items-start gap-2 rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3.5 py-2.5 text-xs text-[#9E2424]">
+              <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+              <span>
+                {formatDeleteConfirmationMessage(
+                  t.gestiones.eliminarConfirmDesc,
+                  getGestionYearDisplay(deletingGestion)
                 )}
+              </span>
+            </div>
 
-                {createError && (
-                  <div
-                    role="alert"
-                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 space-y-2"
-                  >
-                    <div className="flex items-start gap-2">
-                      <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                      <div className="min-w-0 space-y-0.5">
-                        {getErrorCategoryLabel(createError.category) && (
-                          <p className="font-semibold text-red-800">
-                            {getErrorCategoryLabel(createError.category)}
-                          </p>
-                        )}
-                        <p className="break-words">{createError.message}</p>
-                      </div>
-                    </div>
-                    {createPendingConfirmation && /^\d{4}$/.test(createYearText.trim()) && (
-                      <div className="pl-6">
-                        <button
-                          type="button"
-                          disabled={createVerifyingTimeout}
-                          onClick={() =>
-                            void handleVerifyCreateStateOnServer(Number(createYearText.trim()))
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-red-800 hover:bg-red-50 cursor-pointer disabled:opacity-50"
-                        >
-                          <RefreshCw
-                            className={`h-3 w-3 ${createVerifyingTimeout ? 'animate-spin' : ''}`}
-                          />
-                          <span>{t.gestiones.verificarEstadoBtn}</span>
-                        </button>
-                      </div>
+            {deleteVerifyingTimeout && (
+              <div className="flex items-center gap-2 rounded-xl border border-[#E89B19]/35 bg-[#E89B19]/10 px-3 py-2 text-xs text-[#8A5800]">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#E89B19] shrink-0" />
+                <span>{t.gestiones.verificandoEstadoServidor}</span>
+              </div>
+            )}
+
+            {deleteError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3 py-2.5 text-xs text-[#B83232] space-y-2"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-0.5">
+                    {getErrorCategoryLabel(deleteError.category) && (
+                      <p className="font-semibold text-[#9E2424]">
+                        {getErrorCategoryLabel(deleteError.category)}
+                      </p>
                     )}
+                    <p className="break-words">{deleteError.message}</p>
+                  </div>
+                </div>
+                {deletePendingConfirmation && (
+                  <div className="pl-6">
+                    <button
+                      type="button"
+                      disabled={deleteVerifyingTimeout}
+                      onClick={() => void handleVerifyDeleteStateOnServer(deletingGestion)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#DC4545]/35 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#B83232] hover:bg-[#DC4545]/8 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${deleteVerifyingTimeout ? 'animate-spin' : ''}`} />
+                      <span>{t.gestiones.verificarEstadoBtn}</span>
+                    </button>
                   </div>
                 )}
               </div>
-
-              <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
-                <button
-                  type="button"
-                  disabled={createExecuting || createVerifyingTimeout}
-                  onClick={() => setCreateModalOpen(false)}
-                  className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-                >
-                  {t.forms.cancelar}
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    createExecuting ||
-                    createVerifyingTimeout ||
-                    createPendingConfirmation ||
-                    !/^\d{4}$/.test(createYearText.trim())
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  {createExecuting || createVerifyingTimeout ? (
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Plus className="h-3.5 w-3.5" />
-                  )}
-                  <span>{createExecuting ? t.gestiones.creando : t.gestiones.crearBtn}</span>
-                </button>
-              </div>
-            </form>
+            )}
           </div>
-        </div>
-      )}
+        )}
+      </AdaptiveModal>
+
+      {/* Modal: Crear nueva gestión */}
+      <AdaptiveModal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        title={t.gestiones.crearTitle}
+        headerIcon={<LiquidGlassIcon icon={Plus} tone="emerald" size="md" />}
+        maxWidthClass="sm:max-w-md"
+        disableClose={createExecuting || createVerifyingTimeout}
+        footer={
+          <div className="w-full flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={createExecuting || createVerifyingTimeout}
+              onClick={() => setCreateModalOpen(false)}
+              className="hidden sm:inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 min-h-[38px] text-[13px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            >
+              {t.forms.cancelar}
+            </button>
+            <button
+              type="submit"
+              form="gestion-create-form"
+              disabled={
+                createExecuting ||
+                createVerifyingTimeout ||
+                createPendingConfirmation ||
+                !/^\d{4}$/.test(createYearText.trim())
+              }
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-[14px] sm:rounded-xl bg-[#009B70] px-5 py-2.5 sm:py-2 min-h-[46px] sm:min-h-[38px] text-[15px] sm:text-[13px] font-semibold text-white hover:bg-[#006B52] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {createExecuting || createVerifyingTimeout ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : (
+                <Plus className="h-4 w-4" />
+              )}
+              <span>{createExecuting ? t.gestiones.creando : t.gestiones.crearBtn}</span>
+            </button>
+          </div>
+        }
+      >
+        <form id="gestion-create-form" onSubmit={(e) => void handleExecuteCreate(e)} className="space-y-3.5">
+          <div>
+            <label
+              htmlFor="gestion-create-year"
+              className="block text-[11.5px] font-semibold text-slate-700 mb-1"
+            >
+              {t.gestiones.anioLabel}
+            </label>
+            <input
+              id="gestion-create-year"
+              type="text"
+              inputMode="numeric"
+              maxLength={4}
+              autoFocus
+              disabled={createExecuting || createVerifyingTimeout}
+              placeholder={t.gestiones.anioPlaceholder}
+              value={createYearText}
+              onChange={(e) => {
+                const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
+                setCreateYearText(digits);
+                setCreateError(null);
+                setCreatePendingConfirmation(false);
+              }}
+              className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 tabular-nums text-sm font-semibold text-slate-900 focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15 focus:outline-none disabled:opacity-60"
+            />
+            <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
+              {t.gestiones.anioSugeridoHint}
+            </p>
+          </div>
+
+          {createVerifyingTimeout && (
+            <div className="flex items-center gap-2 rounded-xl border border-[#E89B19]/35 bg-[#E89B19]/10 px-3 py-2 text-xs text-[#8A5800]">
+              <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#E89B19] shrink-0" />
+              <span>{t.gestiones.verificandoEstadoServidor}</span>
+            </div>
+          )}
+
+          {createError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3 py-2.5 text-xs text-[#B83232] space-y-2"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-0.5">
+                  {getErrorCategoryLabel(createError.category) && (
+                    <p className="font-semibold text-[#9E2424]">
+                      {getErrorCategoryLabel(createError.category)}
+                    </p>
+                  )}
+                  <p className="break-words">{createError.message}</p>
+                </div>
+              </div>
+              {createPendingConfirmation && /^\d{4}$/.test(createYearText.trim()) && (
+                <div className="pl-6">
+                  <button
+                    type="button"
+                    disabled={createVerifyingTimeout}
+                    onClick={() =>
+                      void handleVerifyCreateStateOnServer(Number(createYearText.trim()))
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#DC4545]/35 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#B83232] hover:bg-[#DC4545]/8 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${createVerifyingTimeout ? 'animate-spin' : ''}`}
+                    />
+                    <span>{t.gestiones.verificarEstadoBtn}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </form>
+      </AdaptiveModal>
     </section>
   );
 };

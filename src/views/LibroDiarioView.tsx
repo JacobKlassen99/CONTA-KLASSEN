@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Columns3, Filter, RotateCcw, X } from 'lucide-react';
 import { AsientoDetailModal } from '../components/AsientoDetailModal';
-import { ExcelExportButton } from '../components/ExcelExportButton';
 import { JournalColumnFilter } from '../components/JournalColumnFilter';
-import { ReportPrintActions } from '../components/ReportPrintActions';
-import { SegmentedControl } from '../components/ui/AppleUI';
+import { ResponsiveExportBar, SegmentedControl, StickyTableContainer } from '../components/ui/AppleUI';
+import { useViewport } from '../hooks/useViewport';
 import { useI18n } from '../i18n/I18nContext';
 import { computeLibroDiarioLocal } from '../local/accountingEngine';
 import {
@@ -52,6 +51,7 @@ const DEFAULT_DESKTOP_COLS: JournalColumnKey[] = [...ALL_COLUMNS];
 const DEFAULT_MOBILE_COLS: JournalColumnKey[] = [
   'fecha',
   'detalle',
+  'glosa1',
   'debeBs',
   'haberBs',
   'debeUsd',
@@ -101,7 +101,7 @@ const JournalTableRow = React.memo<JournalTableRowProps>(
   ({ row, visibleCols, lang, accountName, onSelect }) => (
     <tr
       onClick={() => onSelect(row)}
-      className="hover:bg-emerald-50/45 transition-colors cursor-pointer"
+      className="odd:bg-white even:bg-[#FAFDFC] hover:bg-[#E5F5ED]/60 transition-colors cursor-pointer"
     >
       {visibleCols.map((col) => {
         const isGlosa = col === 'glosa1' || col === 'glosa2';
@@ -109,13 +109,13 @@ const JournalTableRow = React.memo<JournalTableRowProps>(
         switch (col) {
           case 'fecha':
             content = (
-              <span className="font-mono text-slate-600 whitespace-nowrap">
+              <span className="tabular-nums text-slate-600 whitespace-nowrap">
                 {formatDateDDMMYYYY(row.fecha)}
               </span>
             );
             break;
           case 'detalle':
-            content = <span className="font-medium text-slate-900">{accountName}</span>;
+            content = <span className="font-semibold text-slate-900">{accountName}</span>;
             break;
           case 'glosa1':
             content = (
@@ -133,16 +133,21 @@ const JournalTableRow = React.memo<JournalTableRowProps>(
             break;
           case 'tc':
             content = (
-              <span className="font-mono tabular-nums text-slate-500">{formatRate(row.tc, lang)}</span>
+              <span className="tabular-nums text-slate-500">{formatRate(row.tc, lang)}</span>
             );
             break;
           default: {
             const num = row[col] as number | null | undefined;
             const isUsdCol = col === 'debeUsd' || col === 'haberUsd';
+            const isZero = num === null || num === undefined || Math.abs(num) < 0.0001;
             content = (
               <span
-                className={`font-mono tabular-nums ${
-                  isUsdCol ? 'text-emerald-800/90' : 'text-slate-800'
+                className={`tabular-nums ${
+                  isZero
+                    ? 'text-slate-300'
+                    : isUsdCol
+                      ? 'text-[#006B52] font-medium'
+                      : 'text-slate-900 font-medium'
                 }`}
               >
                 {num !== null && num !== undefined ? formatAmount(num, lang) : ''}
@@ -153,12 +158,12 @@ const JournalTableRow = React.memo<JournalTableRowProps>(
         return (
           <td
             key={col}
-            className={`py-2 px-2.5 border-r last:border-r-0 border-slate-100/90 ${
+            className={`py-2 px-2.5 border-r last:border-r-0 border-slate-100 ${
               NUMERIC_COLS.has(col)
                 ? 'text-right whitespace-nowrap'
                 : isGlosa
                   ? 'text-left w-36 max-w-[144px] truncate'
-                  : 'text-left max-w-[210px] truncate'
+                  : 'text-left max-w-[220px] truncate'
             }`}
           >
             {content}
@@ -167,6 +172,113 @@ const JournalTableRow = React.memo<JournalTableRowProps>(
       })}
     </tr>
   )
+);
+
+interface MobileJournalCardProps {
+  row: JournalRow;
+  visibleCols: JournalColumnKey[];
+  lang: 'es' | 'de';
+  accountName: string;
+  debeLabel: string;
+  haberLabel: string;
+  hideDate?: boolean;
+  onSelect: (row: JournalRow) => void;
+}
+
+const MobileJournalCard = React.memo<MobileJournalCardProps>(
+  ({ row, visibleCols, lang, accountName, debeLabel, haberLabel, hideDate = false, onSelect }) => {
+    const colSet = new Set(visibleCols);
+    const debeBs = typeof row.debeBs === 'number' ? row.debeBs : 0;
+    const haberBs = typeof row.haberBs === 'number' ? row.haberBs : 0;
+    const debeUsd = typeof row.debeUsd === 'number' ? row.debeUsd : 0;
+    const haberUsd = typeof row.haberUsd === 'number' ? row.haberUsd : 0;
+    const debeHoy = typeof row.debeHoyBs === 'number' ? row.debeHoyBs : 0;
+    const haberHoy = typeof row.haberHoyBs === 'number' ? row.haberHoyBs : 0;
+
+    const isDebe = Math.abs(debeBs) >= 0.005 || Math.abs(debeUsd) >= 0.005;
+    const isHaber = !isDebe && (Math.abs(haberBs) >= 0.005 || Math.abs(haberUsd) >= 0.005);
+
+    const primaryBs = isDebe ? debeBs : haberBs;
+    const primaryUsd = isDebe ? debeUsd : haberUsd;
+    const primaryHoy = isDebe ? debeHoy : haberHoy;
+
+    const showBs = colSet.has('debeBs') || colSet.has('haberBs');
+    const showUsd = colSet.has('debeUsd') || colSet.has('haberUsd');
+    const showHoy = (colSet.has('debeHoyBs') || colSet.has('haberHoyBs')) && Math.abs(primaryHoy) >= 0.005;
+    const showTc = colSet.has('tc') && row.tc !== null && row.tc !== undefined;
+    const showGlosa1 = colSet.has('glosa1') && Boolean(row.glosa1?.trim());
+    const showGlosa2 = colSet.has('glosa2') && Boolean(row.glosa2?.trim());
+
+    return (
+      <button
+        type="button"
+        onClick={() => onSelect(row)}
+        className="w-full text-left px-3 py-2 hover:bg-[#E5F5ED]/35 active:bg-[#E5F5ED]/65 transition-colors cursor-pointer"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {!hideDate && colSet.has('fecha') && (
+                <span className="text-[11px] font-medium tabular-nums text-slate-500">
+                  {formatDateDDMMYYYY(row.fecha)}
+                </span>
+              )}
+              {(isDebe || isHaber) && (
+                <span
+                  className={`inline-flex items-center rounded px-1.5 py-[1px] text-[10px] font-bold uppercase tracking-wide shrink-0 ${
+                    isDebe
+                      ? 'bg-slate-200/80 text-slate-700'
+                      : 'bg-[#EBF3FD] text-[#1B5EA8]'
+                  }`}
+                >
+                  {isDebe ? debeLabel : haberLabel}
+                </span>
+              )}
+              {colSet.has('detalle') && (
+                <span className="text-[13.5px] font-semibold text-slate-900 leading-snug truncate">
+                  {accountName}
+                </span>
+              )}
+            </div>
+            {showGlosa1 && (
+              <p className="mt-0.5 text-[12px] text-slate-600 leading-snug line-clamp-2">
+                {row.glosa1}
+              </p>
+            )}
+            {showGlosa2 && (
+              <p className="mt-0.5 text-[11px] text-slate-400 leading-snug line-clamp-1">
+                {row.glosa2}
+              </p>
+            )}
+          </div>
+
+          <div className="text-right shrink-0 space-y-0.5">
+            {showBs && (
+              <p className="text-[13.5px] font-semibold tabular-nums text-slate-900 whitespace-nowrap leading-snug">
+                {formatAmount(primaryBs, lang)}{' '}
+                <span className="text-[10.5px] font-medium text-slate-500">Bs</span>
+              </p>
+            )}
+            {showUsd && (
+              <p className="text-[12px] font-medium tabular-nums text-[#006B52] whitespace-nowrap leading-snug">
+                {formatAmount(primaryUsd, lang)}{' '}
+                <span className="text-[10px] font-normal text-[#006B52]/75">USD</span>
+              </p>
+            )}
+          </div>
+        </div>
+
+        {(showTc || showHoy) && (
+          <div className="mt-1 pt-1 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
+            <span>{showTc ? `TC ${formatRate(row.tc, lang)}` : ''}</span>
+            <span>
+              {showHoy ? `${formatAmount(primaryHoy, lang)} Bs hoy` : ''}
+            </span>
+          </div>
+        )}
+      </button>
+    );
+  }
 );
 
 export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
@@ -178,6 +290,7 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
   onPersistedStateChange,
 }) => {
   const { t, lang } = useI18n();
+  const { isMobile } = useViewport();
   const localVersion = useLocalDataVersion();
 
   const [rows, setRows] = useState<JournalRow[]>([]);
@@ -200,8 +313,9 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
   const openAsientoModal = useCallback((row: JournalRow) => {
     const asientoId = row.asientoId || row.id;
     if (!asientoId) return;
+    const mainEl = document.querySelector<HTMLElement>('[data-ck-main-scroll]');
     savedScrollRef.current = {
-      winY: window.scrollY,
+      winY: mainEl ? mainEl.scrollTop : window.scrollY,
       tableLeft: tableScrollRef.current?.scrollLeft ?? 0,
       tableTop: tableScrollRef.current?.scrollTop ?? 0,
     };
@@ -214,7 +328,12 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
   }, []);
 
   const restoreSavedScroll = () => {
-    window.scrollTo({ top: savedScrollRef.current.winY });
+    const mainEl = document.querySelector<HTMLElement>('[data-ck-main-scroll]');
+    if (mainEl) {
+      mainEl.scrollTo({ top: savedScrollRef.current.winY });
+    } else {
+      window.scrollTo({ top: savedScrollRef.current.winY });
+    }
     if (tableScrollRef.current) {
       tableScrollRef.current.scrollLeft = savedScrollRef.current.tableLeft;
       tableScrollRef.current.scrollTop = savedScrollRef.current.tableTop;
@@ -260,7 +379,6 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
     persistedState?.columnFilters ?? EMPTY_COLUMN_FILTERS
   );
 
-  // Sync filter state back to App so back navigation preserves all filters
   useEffect(() => {
     if (!onPersistedStateChange) return;
     onPersistedStateChange({
@@ -273,21 +391,10 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
     });
   }, [appliedFilters, originFilter, columnFilters, onPersistedStateChange]);
 
-  // Independent column preferences for desktop & mobile stored in IndexedDB
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
-  );
   const [desktopCols, setDesktopCols] = useState<JournalColumnKey[]>(DEFAULT_DESKTOP_COLS);
   const [mobileCols, setMobileCols] = useState<JournalColumnKey[]>(DEFAULT_MOBILE_COLS);
   const [showColumnMenu, setShowColumnMenu] = useState(false);
   const columnMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 1023px)');
-    const handler = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
-    mq.addEventListener('change', handler);
-    return () => mq.removeEventListener('change', handler);
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -322,7 +429,6 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
     return () => document.removeEventListener('mousedown', onOutsideClick);
   }, []);
 
-  // Query IndexedDB locally (asientos + movimientos + cuentas + tiposCambio)
   useEffect(() => {
     let active = true;
     computeLibroDiarioLocal({
@@ -344,12 +450,12 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
     };
   }, [selectedGestion, appliedFilters, localVersion, defaultTc]);
 
-  const visibleCols = isMobileViewport ? mobileCols : desktopCols;
+  const visibleCols = isMobile ? mobileCols : desktopCols;
 
   const updateVisibleCols = (next: JournalColumnKey[]) => {
     if (next.length === 0) return;
     const ordered = ALL_COLUMNS.filter((c) => next.includes(c));
-    if (isMobileViewport) {
+    if (isMobile) {
       setMobileCols(ordered);
       void writePreferenceLocal(PREF_KEY_MOBILE, ordered);
     } else {
@@ -368,7 +474,7 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
   };
 
   const resetColumns = () => {
-    updateVisibleCols(isMobileViewport ? DEFAULT_MOBILE_COLS : DEFAULT_DESKTOP_COLS);
+    updateVisibleCols(isMobile ? DEFAULT_MOBILE_COLS : DEFAULT_DESKTOP_COLS);
   };
 
   const accountsByKey = useMemo(() => {
@@ -399,7 +505,6 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
     [accountsByKey, lang, t.common.noData]
   );
 
-  // Unique account display labels available in the current dataset for Detalle multi-select filter
   const detailFilterOptions = useMemo(() => {
     const seen = new Set<string>();
     for (const row of rows) {
@@ -478,6 +583,7 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
       cuenta: draftCuenta,
       query: draftQuery,
     });
+    if (isMobile) setShowFilters(false);
   };
 
   const handleClearPanelFilters = () => {
@@ -546,32 +652,27 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
   };
 
   return (
-    <div className="space-y-3.5">
-      {/* Toolbar */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-2.5">
-        <div className="min-w-0">
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
-              {t.diario.title}
-            </h1>
-            <span className="text-xs text-slate-400 font-mono tabular-nums">
-              {!hasExcludedRows
-                ? `${rows.length} ${t.diario.registros}`
-                : `${visibleRows.length} / ${rows.length} ${t.diario.registros}`}
-            </span>
-          </div>
-          {visibleRows.length > 0 && (
-            <p className="text-[11px] text-slate-500 mt-0.5">{t.asientoDetail.hintClickRow}</p>
-          )}
+    <div className="space-y-2.5 sm:space-y-3.5">
+      {/* Header & Toolbar — clean, compact counter */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex items-baseline gap-2">
+          <h1 className="text-[19px] sm:text-lg font-bold tracking-tight text-slate-900">
+            {t.diario.title}
+          </h1>
+          <span className="text-xs font-medium text-slate-400 tabular-nums">
+            {!hasExcludedRows
+              ? `${rows.length}`
+              : `${visibleRows.length}/${rows.length}`}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setShowFilters((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 min-h-[36px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 min-h-[38px] sm:min-h-[36px] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${
               showFilters || hasPanelFilters
-                ? 'border-emerald-600/70 bg-emerald-50 text-emerald-800'
+                ? 'border-[#009B70]/55 bg-[#E5F5ED] text-[#006B52]'
                 : 'border-slate-200/90 bg-white text-slate-700 hover:bg-slate-50'
             }`}
           >
@@ -584,40 +685,40 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
             <button
               type="button"
               onClick={() => setShowColumnMenu((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-3 py-1.5 min-h-[36px] text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-3 py-1.5 min-h-[38px] sm:min-h-[36px] text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
             >
-              <Columns3 className="h-3.5 w-3.5" />
+              <Columns3 className="h-3.5 w-3.5 text-slate-500" />
               <span>{t.diario.columnas}</span>
             </button>
 
             {showColumnMenu && (
-              <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-slate-200/90 bg-white/98 backdrop-blur-xl p-3 shadow-[0_14px_36px_rgba(15,23,42,0.12)] z-30">
+              <div className="absolute right-0 mt-1.5 w-60 rounded-2xl border border-slate-200/90 ck-glass-sheet p-3 shadow-xl z-30">
                 <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
                   <span className="text-[11px] font-semibold text-slate-600">
-                    {isMobileViewport ? t.diario.columnasMobile : t.diario.columnasDesktop}
+                    {isMobile ? t.diario.columnasMobile : t.diario.columnasDesktop}
                   </span>
                   <button
                     type="button"
                     onClick={resetColumns}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#009B70] hover:text-[#006B52] cursor-pointer"
                   >
                     <RotateCcw className="h-3 w-3" />
                     <span>{t.diario.restablecer}</span>
                   </button>
                 </div>
-                <div className="space-y-1 max-h-64 overflow-y-auto">
+                <div className="space-y-0.5 max-h-64 overflow-y-auto">
                   {ALL_COLUMNS.map((col) => {
                     const checked = visibleCols.includes(col);
                     return (
                       <label
                         key={col}
-                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer select-none"
+                        className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-[#E5F5ED]/50 cursor-pointer select-none"
                       >
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleColumn(col)}
-                          className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                          className="h-4 w-4 rounded border-slate-300 accent-[#009B70]"
                         />
                         <span>{t.diario.cols[col]}</span>
                       </label>
@@ -628,9 +729,10 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
             )}
           </div>
 
-          <ExcelExportButton
-            onExport={() => handleExportExcel('all')}
-            options={
+          <ResponsiveExportBar
+            disabled={rows.length === 0}
+            onExportExcel={() => handleExportExcel('all')}
+            excelOptions={
               hasActiveFilter
                 ? [
                     {
@@ -646,14 +748,8 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
                   ]
                 : undefined
             }
-            onError={setExportError}
-            compactOnMobile
-          />
-
-          <ReportPrintActions
-            compactOnMobile
-            disabled={rows.length === 0}
-            buildSource={() => ({
+            onExcelError={setExportError}
+            buildPrintSource={() => ({
               reportId: 'diario',
               allRows: rows,
               visibleRows,
@@ -670,7 +766,7 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
       </div>
 
       {exportError && (
-        <div className="no-print rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-700">
+        <div className="no-print rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-[#DC4545]">
           {exportError}
         </div>
       )}
@@ -680,6 +776,7 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
         <SegmentedControl<MovementOriginFilter>
           value={originFilter}
           onChange={setOriginFilter}
+          fullWidth={isMobile}
           options={[
             { value: 'movimientos', label: t.diario.movimientos },
             { value: 'ajustes_tc', label: t.diario.ajustesTc },
@@ -691,12 +788,12 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
           <button
             type="button"
             onClick={handleClearAllFilters}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-emerald-800 hover:bg-emerald-100/70 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#009B70]/30 bg-[#E5F5ED] px-3 py-1.5 min-h-[34px] text-xs font-semibold text-[#006B52] hover:bg-[#d4efe2] transition-colors cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
             <span>{t.diario.limpiarTodosFiltros}</span>
             {activeColumnFilterCount > 0 && (
-              <span className="font-mono text-[11px] tabular-nums text-emerald-700">
+              <span className="text-[11px] tabular-nums text-[#006B52]">
                 ({activeColumnFilterCount})
               </span>
             )}
@@ -708,7 +805,7 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
       {showFilters && (
         <form
           onSubmit={handleApplyFilters}
-          className="no-print rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
+          className="no-print rounded-2xl ck-surface p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
         >
           <div>
             <label htmlFor="diario-desde" className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -719,7 +816,7 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
               type="date"
               value={draftDesde}
               onChange={(e) => setDraftDesde(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 min-h-[36px] text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 min-h-[40px] sm:min-h-[36px] text-xs text-slate-800 focus:border-[#009B70] focus:outline-none"
             />
           </div>
           <div>
@@ -731,7 +828,7 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
               type="date"
               value={draftHasta}
               onChange={(e) => setDraftHasta(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 min-h-[36px] text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 min-h-[40px] sm:min-h-[36px] text-xs text-slate-800 focus:border-[#009B70] focus:outline-none"
             />
           </div>
           <div>
@@ -742,7 +839,7 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
               id="diario-cuenta"
               value={draftCuenta}
               onChange={(e) => setDraftCuenta(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 min-h-[36px] text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 min-h-[40px] sm:min-h-[36px] text-xs text-slate-800 focus:border-[#009B70] focus:outline-none"
             >
               <option value="">{t.diario.todasCuentas}</option>
               {accounts.map((acc) => (
@@ -762,20 +859,20 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
               value={draftQuery}
               onChange={(e) => setDraftQuery(e.target.value)}
               placeholder={t.diario.buscarPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 min-h-[36px] text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 min-h-[40px] sm:min-h-[36px] text-xs text-slate-800 focus:border-[#009B70] focus:outline-none"
             />
           </div>
           <div className="flex items-center gap-2">
             <button
               type="submit"
-              className="flex-1 rounded-xl bg-emerald-600 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer"
+              className="flex-1 rounded-xl bg-[#009B70] px-3 py-1.5 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-white hover:bg-[#006B52] transition-colors cursor-pointer"
             >
               {t.diario.aplicar}
             </button>
             <button
               type="button"
               onClick={handleClearPanelFilters}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 min-h-[36px] text-xs font-medium text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
             >
               {t.diario.limpiar}
             </button>
@@ -783,147 +880,259 @@ export const LibroDiarioView: React.FC<LibroDiarioViewProps> = ({
         </form>
       )}
 
-      {/* Excel/Numbers-Style Accounting Table with Sticky Headers + Per-Column Filters */}
-      <div className="rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
-        <div
-          ref={tableScrollRef}
-          className="ck-table-scroll overflow-auto overscroll-contain ledger-scroll max-h-[calc(100dvh-250px)]"
-        >
-          <table className="w-full border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                {visibleCols.map((col) => {
-                  const isGlosa = col === 'glosa1' || col === 'glosa2';
-                  const isNum = NUMERIC_COLS.has(col);
+      {/* MOBILE VIEW (<768px): Compact iOS-native movement rows grouped by consecutive date */}
+      {isMobile ? (
+        <div className="space-y-2.5">
+          <div className="rounded-[18px] ck-surface overflow-hidden divide-y divide-slate-100">
+            {visibleRows.length === 0 ? (
+              <div className="py-10 px-4 text-center">
+                <p className="text-sm font-semibold text-slate-700">{t.diario.emptyTitle}</p>
+                <p className="mt-1 text-xs text-slate-500 max-w-sm mx-auto">{t.diario.emptyDesc}</p>
+                {(activeColumnFilterCount > 0 || hasPanelFilters) && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllFilters}
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-[#009B70]/35 bg-[#E5F5ED] px-3.5 py-2 text-xs font-semibold text-[#006B52] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>{t.diario.limpiarTodosFiltros}</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              (() => {
+                const showDateHeader = visibleCols.includes('fecha');
+                return visibleRows.map((row, idx) => {
+                  const currentDate = formatDateDDMMYYYY(row.fecha);
+                  const prevDate = idx > 0 ? formatDateDDMMYYYY(visibleRows[idx - 1].fecha) : null;
+                  const startsDateGroup = showDateHeader && currentDate !== prevDate;
                   return (
-                    <th
-                      key={col}
-                      className={`py-2 px-2.5 border-r last:border-r-0 border-slate-200/70 whitespace-nowrap font-semibold ${
-                        isNum ? 'text-right' : 'text-left'
-                      } ${isGlosa ? 'w-36 max-w-[144px]' : ''}`}
-                    >
-                      <div
-                        className={`inline-flex items-center gap-1 ${
-                          isNum ? 'justify-end w-full' : 'justify-between w-full'
-                        }`}
-                      >
-                        <span className="truncate">{t.diario.cols[col]}</span>
-                        <JournalColumnFilter
-                          column={col}
-                          columnLabel={t.diario.cols[col]}
-                          filters={columnFilters}
-                          detailOptions={col === 'detalle' ? detailFilterOptions : undefined}
-                          onApply={handleApplyColumnFilter}
-                          onClear={handleClearColumnFilter}
-                          align={isNum ? 'right' : 'left'}
-                        />
-                      </div>
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {visibleRows.length === 0 ? (
-                <tr>
-                  <td colSpan={visibleCols.length} className="p-0">
-                    <div className="py-10 px-4 text-center">
-                      <p className="text-xs font-semibold text-slate-700">{t.diario.emptyTitle}</p>
-                      <p className="mt-1 text-[11px] text-slate-500 max-w-md mx-auto">
-                        {t.diario.emptyDesc}
-                      </p>
-                      {(activeColumnFilterCount > 0 || hasPanelFilters) && (
-                        <button
-                          type="button"
-                          onClick={handleClearAllFilters}
-                          className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 transition-colors cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                          <span>{t.diario.limpiarTodosFiltros}</span>
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                visibleRows.map((row, idx) => (
-                  <JournalTableRow
-                    key={row.id || `j-${idx}`}
-                    row={row}
-                    visibleCols={visibleCols}
-                    lang={lang}
-                    accountName={getRowAccountName(row)}
-                    onSelect={openAsientoModal}
-                  />
-                ))
-              )}
-            </tbody>
-            {rows.length > 0 && (
-              <tfoot>
-                {/* Primary Accounting Total Row (always reflects complete accounting totals) */}
-                <tr className="border-t-2 border-slate-200 bg-slate-50/95 font-semibold text-slate-900">
-                  {visibleCols.map((col, idx) => (
-                    <td
-                      key={`all-${col}`}
-                      className={`py-2.5 px-2.5 border-r last:border-r-0 border-slate-200/70 whitespace-nowrap ${
-                        NUMERIC_COLS.has(col) ? 'text-right font-mono tabular-nums' : 'text-left'
-                      }`}
-                    >
-                      {idx === 0 ? (
-                        <div className="flex items-center gap-2">
-                          <span>{t.diario.totalContable}</span>
-                          {hasExcludedRows && (
-                            <button
-                              type="button"
-                              onClick={() => setShowSubtotals((v) => !v)}
-                              className="no-print inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100/70 transition-colors cursor-pointer"
-                            >
-                              <span>
-                                {showSubtotals ? t.diario.ocultarSubtotales : t.diario.verSubtotales}
-                              </span>
-                              {showSubtotals ? (
-                                <ChevronUp className="h-3 w-3" />
-                              ) : (
-                                <ChevronDown className="h-3 w-3" />
-                              )}
-                            </button>
-                          )}
+                    <React.Fragment key={row.id || `jm-${idx}`}>
+                      {startsDateGroup && (
+                        <div className="bg-[#F3F6F5]/90 px-3 py-1 text-[11px] font-semibold tabular-nums text-slate-500 tracking-wide">
+                          {currentDate}
                         </div>
-                      ) : SUMMABLE_COLS.has(col) ? (
-                        formatAmount(completeTotals[col], lang)
-                      ) : (
-                        ''
                       )}
-                    </td>
-                  ))}
-                </tr>
+                      <MobileJournalCard
+                        row={row}
+                        visibleCols={visibleCols}
+                        lang={lang}
+                        accountName={getRowAccountName(row)}
+                        debeLabel={t.resultados.debeLabel}
+                        haberLabel={t.resultados.haberLabel}
+                        hideDate={showDateHeader}
+                        onSelect={openAsientoModal}
+                      />
+                    </React.Fragment>
+                  );
+                });
+              })()
+            )}
+          </div>
 
-                {/* Optional Secondary Filtered Subtotal Row (only shown when expanded & filters exclude rows) */}
-                {hasExcludedRows && showSubtotals && (
-                  <tr className="border-t border-slate-200/80 bg-white text-slate-600">
+          {rows.length > 0 && (
+            <div className="rounded-[20px] ck-surface p-3.5 space-y-2.5 bg-gradient-to-b from-[#F5FAF7] to-white">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-900">{t.diario.totalContable}</span>
+                {hasExcludedRows && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSubtotals((v) => !v)}
+                    className="inline-flex items-center gap-0.5 rounded-lg px-2 py-1 text-[11px] font-semibold text-[#006B52] bg-[#E5F5ED] cursor-pointer"
+                  >
+                    <span>
+                      {showSubtotals ? t.diario.ocultarSubtotales : t.diario.verSubtotales}
+                    </span>
+                    {showSubtotals ? (
+                      <ChevronUp className="h-3 w-3" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3" />
+                    )}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                <div className="rounded-xl bg-white border border-slate-200/75 px-3 py-2">
+                  <p className="text-[10.5px] font-semibold text-slate-500">{t.diario.cols.debeBs}</p>
+                  <p className="font-bold text-slate-900 mt-0.5">{formatAmount(completeTotals.debeBs, lang)}</p>
+                  <p className="text-[11px] font-semibold text-[#006B52]">
+                    {formatAmount(completeTotals.debeUsd, lang)} USD
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white border border-slate-200/75 px-3 py-2">
+                  <p className="text-[10.5px] font-semibold text-slate-500">{t.diario.cols.haberBs}</p>
+                  <p className="font-bold text-slate-900 mt-0.5">{formatAmount(completeTotals.haberBs, lang)}</p>
+                  <p className="text-[11px] font-semibold text-[#006B52]">
+                    {formatAmount(completeTotals.haberUsd, lang)} USD
+                  </p>
+                </div>
+              </div>
+
+              {hasExcludedRows && showSubtotals && (
+                <div className="pt-2 border-t border-slate-200/75 space-y-1.5">
+                  <p className="text-[11px] font-semibold text-slate-500">
+                    {t.diario.subtotalFiltrado} ({visibleRows.length})
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 text-xs tabular-nums text-slate-700">
+                    <div>
+                      <span className="text-[10.5px] text-slate-500 block">{t.diario.cols.debeBs}</span>
+                      <span className="font-semibold">{formatAmount(visibleTotals.debeBs, lang)} Bs</span>
+                      <span className="block text-[11px] text-[#006B52]">
+                        {formatAmount(visibleTotals.debeUsd, lang)} USD
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10.5px] text-slate-500 block">{t.diario.cols.haberBs}</span>
+                      <span className="font-semibold">{formatAmount(visibleTotals.haberBs, lang)} Bs</span>
+                      <span className="block text-[11px] text-[#006B52]">
+                        {formatAmount(visibleTotals.haberUsd, lang)} USD
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        /* DESKTOP / TABLET VIEW (>=768px): Excel/Numbers-Style Accounting Table */
+        <div className="rounded-2xl ck-surface overflow-hidden">
+          <StickyTableContainer ref={tableScrollRef} fillViewport>
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-700">
+                  {visibleCols.map((col) => {
+                    const isGlosa = col === 'glosa1' || col === 'glosa2';
+                    const isNum = NUMERIC_COLS.has(col);
+                    return (
+                      <th
+                        key={col}
+                        className={`py-2.5 px-2.5 border-r last:border-r-0 border-slate-200/80 whitespace-nowrap font-semibold ${
+                          isNum ? 'text-right' : 'text-left'
+                        } ${isGlosa ? 'w-36 max-w-[144px]' : ''}`}
+                      >
+                        <div
+                          className={`inline-flex items-center gap-1 ${
+                            isNum ? 'justify-end w-full' : 'justify-between w-full'
+                          }`}
+                        >
+                          <span className="truncate">{t.diario.cols[col]}</span>
+                          <JournalColumnFilter
+                            column={col}
+                            columnLabel={t.diario.cols[col]}
+                            filters={columnFilters}
+                            detailOptions={col === 'detalle' ? detailFilterOptions : undefined}
+                            onApply={handleApplyColumnFilter}
+                            onClear={handleClearColumnFilter}
+                            align={isNum ? 'right' : 'left'}
+                          />
+                        </div>
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {visibleRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={visibleCols.length} className="p-0">
+                      <div className="py-10 px-4 text-center">
+                        <p className="text-xs font-semibold text-slate-700">{t.diario.emptyTitle}</p>
+                        <p className="mt-1 text-[11px] text-slate-500 max-w-md mx-auto">
+                          {t.diario.emptyDesc}
+                        </p>
+                        {(activeColumnFilterCount > 0 || hasPanelFilters) && (
+                          <button
+                            type="button"
+                            onClick={handleClearAllFilters}
+                            className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#006B52] hover:bg-[#E5F5ED] transition-colors cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            <span>{t.diario.limpiarTodosFiltros}</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  visibleRows.map((row, idx) => (
+                    <JournalTableRow
+                      key={row.id || `j-${idx}`}
+                      row={row}
+                      visibleCols={visibleCols}
+                      lang={lang}
+                      accountName={getRowAccountName(row)}
+                      onSelect={openAsientoModal}
+                    />
+                  ))
+                )}
+              </tbody>
+              {rows.length > 0 && (
+                <tfoot>
+                  <tr className="border-t-2 border-slate-300 bg-[#EFF4F2] font-bold text-slate-900">
                     {visibleCols.map((col, idx) => (
                       <td
-                        key={`vis-${col}`}
-                        className={`py-2 px-2.5 border-r last:border-r-0 border-slate-200/60 whitespace-nowrap ${
-                          NUMERIC_COLS.has(col)
-                            ? 'text-right font-mono tabular-nums font-medium'
-                            : 'text-left text-[11px] font-medium text-slate-500'
-                        }`}
+                        key={`all-${col}`}
+                        className={`py-2.5 px-2.5 border-r last:border-r-0 border-slate-200/80 whitespace-nowrap ${
+                          NUMERIC_COLS.has(col) ? 'text-right tabular-nums' : 'text-left'
+                        } ${col === 'debeUsd' || col === 'haberUsd' ? 'text-[#006B52]' : ''}`}
                       >
-                        {idx === 0
-                          ? `${t.diario.subtotalFiltrado} (${visibleRows.length})`
-                          : SUMMABLE_COLS.has(col)
-                            ? formatAmount(visibleTotals[col], lang)
-                            : ''}
+                        {idx === 0 ? (
+                          <div className="flex items-center gap-2">
+                            <span>{t.diario.totalContable}</span>
+                            {hasExcludedRows && (
+                              <button
+                                type="button"
+                                onClick={() => setShowSubtotals((v) => !v)}
+                                className="no-print inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-[#006B52] hover:bg-[#E5F5ED] transition-colors cursor-pointer"
+                              >
+                                <span>
+                                  {showSubtotals ? t.diario.ocultarSubtotales : t.diario.verSubtotales}
+                                </span>
+                                {showSubtotals ? (
+                                  <ChevronUp className="h-3 w-3" />
+                                ) : (
+                                  <ChevronDown className="h-3 w-3" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        ) : SUMMABLE_COLS.has(col) ? (
+                          formatAmount(completeTotals[col], lang)
+                        ) : (
+                          ''
+                        )}
                       </td>
                     ))}
                   </tr>
-                )}
-              </tfoot>
-            )}
-          </table>
+
+                  {hasExcludedRows && showSubtotals && (
+                    <tr className="border-t border-slate-200 bg-white text-slate-600">
+                      {visibleCols.map((col, idx) => (
+                        <td
+                          key={`vis-${col}`}
+                          className={`py-2 px-2.5 border-r last:border-r-0 border-slate-200/60 whitespace-nowrap ${
+                            NUMERIC_COLS.has(col)
+                              ? 'text-right tabular-nums font-semibold'
+                              : 'text-left text-[11px] font-semibold text-slate-500'
+                          }`}
+                        >
+                          {idx === 0
+                            ? `${t.diario.subtotalFiltrado} (${visibleRows.length})`
+                            : SUMMABLE_COLS.has(col)
+                              ? formatAmount(visibleTotals[col], lang)
+                              : ''}
+                        </td>
+                      ))}
+                    </tr>
+                  )}
+                </tfoot>
+              )}
+            </table>
+          </StickyTableContainer>
         </div>
-      </div>
+      )}
 
       {selectedRow && (
         <AsientoDetailModal

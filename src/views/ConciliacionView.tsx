@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -17,11 +17,15 @@ import {
 } from 'lucide-react';
 import { AccountCombobox } from '../components/AccountCombobox';
 import { AsientoDetailModal } from '../components/AsientoDetailModal';
-import { ExcelExportButton } from '../components/ExcelExportButton';
 import { MonetaryInput } from '../components/MonetaryInput';
-import { ReportPrintActions } from '../components/ReportPrintActions';
 import { EmptyStateBox } from '../components/StateFeedback';
-import { StickyTableContainer } from '../components/ui/AppleUI';
+import {
+  AdaptiveModal,
+  ContextMenuButton,
+  ResponsiveExportBar,
+  SegmentedControl,
+  StickyTableContainer,
+} from '../components/ui/AppleUI';
 import { useI18n } from '../i18n/I18nContext';
 import {
   computeLocalReconciliationPreview,
@@ -59,7 +63,6 @@ import {
   ALL_GESTIONES_ID,
   formatAmount,
   formatDateDDMMYYYY,
-  formatGestionLabel,
   getAccountDisplayName,
   isAllGestiones,
   todayIsoDate,
@@ -168,27 +171,8 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
   const [verifyingIds, setVerifyingIds] = useState<Record<string, boolean>>({});
   const [updatingMovements, setUpdatingMovements] = useState(false);
 
-  // Actions three-dots dropdown menu
-  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
-  const actionsMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!actionsMenuOpen) return;
-    const handleOutside = (evt: MouseEvent) => {
-      if (actionsMenuRef.current && !actionsMenuRef.current.contains(evt.target as Node)) {
-        setActionsMenuOpen(false);
-      }
-    };
-    const handleKey = (evt: KeyboardEvent) => {
-      if (evt.key === 'Escape') setActionsMenuOpen(false);
-    };
-    document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleKey);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleKey);
-    };
-  }, [actionsMenuOpen]);
+  // Mobile filter sheet
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   // Edit reconciliation modal state (saldoBanco, fechas, observacion)
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -386,7 +370,6 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
   useEffect(() => {
     let active = true;
     setEditModalOpen(false);
-    setActionsMenuOpen(false);
     setConfirmCloseOpen(false);
     setConfirmDeleteOpen(false);
     setConfirmReopenOpen(false);
@@ -654,7 +637,6 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
   // Open Edit Reconciliation modal
   const openEditModal = () => {
     if (!selectedItem || isConciliacionClosed(selectedItem)) return;
-    setActionsMenuOpen(false);
     setEditFechaDesde((selectedItem.fechaDesde || '').slice(0, 10));
     setEditFechaHasta((selectedItem.fechaHasta || selectedItem.fechaCorte || '').slice(0, 10));
     setEditSaldoBancoText(
@@ -724,7 +706,6 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
   };
 
   const openDeleteModal = () => {
-    setActionsMenuOpen(false);
     if (!selectedItem) return;
     const check = canDeleteReconciliation(selectedItem);
     if (!check.ok) {
@@ -769,7 +750,6 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
   };
 
   const openReopenModal = () => {
-    setActionsMenuOpen(false);
     if (!selectedItem) return;
     const check = canReopenReconciliation(selectedItem, gestiones);
     if (!check.ok) {
@@ -1027,31 +1007,50 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
     });
   };
 
+  const activeFilterCount = (filterAccount ? 1 : 0) + (filterEstado !== 'todas' ? 1 : 0);
+
   return (
-    <div className="max-w-6xl space-y-5">
+    <div className="max-w-6xl space-y-4">
       {/* Top Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="h-2.5 w-2.5 rounded-full bg-[#2476D2] shrink-0" />
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 truncate">
             {t.conciliacion.title}
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">{t.conciliacion.subtitle}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {t.conciliacion.nuevaConciliacion}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Mobile Filters Sheet Trigger */}
+          <button
+            type="button"
+            onClick={() => setMobileFiltersOpen(true)}
+            className="md:hidden inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+          >
+            <Filter className="h-3.5 w-3.5 text-[#2476D2]" />
+            <span>{t.common.filtros}</span>
+            {activeFilterCount > 0 && (
+              <span className="inline-flex items-center justify-center h-4 min-w-[16px] px-1 rounded-full bg-[#2476D2] text-[10px] font-bold text-white tabular-nums">
+                {activeFilterCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#2476D2] hover:bg-[#1B5EA8] text-white px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold transition-colors cursor-pointer shadow-[0_2px_6px_rgba(36,118,210,0.24)]"
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t.conciliacion.nuevaConciliacion}</span>
+          </button>
+        </div>
       </div>
 
       {/* Offline / Action Banners */}
       {!online && (
         <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900 flex items-center gap-2">
-          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+          <AlertTriangle className="h-4 w-4 text-[#E89B19] shrink-0" />
           <span>{t.conciliacion.errOfflineWrite}</span>
         </div>
       )}
@@ -1059,13 +1058,13 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
       {bannerError && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+            <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0" />
             <span>{bannerError}</span>
           </div>
           <button
             type="button"
             onClick={() => setBannerError(null)}
-            className="text-red-500 hover:text-red-700 cursor-pointer"
+            className="text-[#DC4545] hover:text-red-800 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -1073,28 +1072,28 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
       )}
 
       {bannerSuccess && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900 flex items-center justify-between gap-2">
+        <div className="rounded-xl border border-[#009B70]/25 bg-[#E5F5ED] px-3.5 py-2.5 text-xs font-medium text-[#006B52] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            <CheckCircle2 className="h-4 w-4 text-[#009B70] shrink-0" />
             <span>{bannerSuccess}</span>
           </div>
           <button
             type="button"
             onClick={() => setBannerSuccess(null)}
-            className="text-emerald-600 hover:text-emerald-800 cursor-pointer"
+            className="text-[#006B52] hover:text-slate-900 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
-      {/* History Filters */}
-      <div className="rounded-xl border border-slate-200 bg-white p-3">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+      {/* Desktop History Filters (Gestión controlled globally from top bar — no duplicate dropdown) */}
+      <div className="hidden md:block ck-surface p-3">
+        <div className="grid grid-cols-2 gap-3 items-end">
           <div>
             <label
               htmlFor="conc-filter-account"
-              className="block text-[11px] font-medium text-slate-500 mb-1"
+              className="block text-[11px] font-semibold text-slate-500 mb-1"
             >
               {t.conciliacion.filtroCuenta}
             </label>
@@ -1102,7 +1101,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
               id="conc-filter-account"
               value={filterAccount}
               onChange={(e) => setFilterAccount(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none min-h-[34px]"
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#2476D2] focus:outline-none min-h-[38px]"
             >
               <option value="">{t.conciliacion.todasCuentas}</option>
               {filterAccountOptions.map((opt) => (
@@ -1115,56 +1114,21 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
           </div>
 
           <div>
-            <label
-              htmlFor="conc-filter-gestion"
-              className="block text-[11px] font-medium text-slate-500 mb-1"
-            >
-              {t.conciliacion.filtroGestion}
-            </label>
-            <select
-              id="conc-filter-gestion"
-              value={filterGestion}
-              onChange={(e) => setFilterGestion(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none min-h-[34px]"
-            >
-              <option value={ALL_GESTIONES_ID}>{t.conciliacion.todasGestiones}</option>
-              {gestiones.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {formatGestionLabel(g)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <span className="block text-[11px] font-medium text-slate-500 mb-1">
+            <span className="block text-[11px] font-semibold text-slate-500 mb-1">
               {t.conciliacion.filtroEstado}
             </span>
-            <div className="grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-0.5 min-h-[34px]">
-              {(
-                [
-                  { id: 'todas', label: t.conciliacion.estadoTodas },
-                  { id: 'abiertas', label: t.conciliacion.estadoAbiertas },
-                  { id: 'cerradas', label: t.conciliacion.estadoCerradas },
-                ] as const
-              ).map((opt) => {
-                const active = filterEstado === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setFilterEstado(opt.id)}
-                    className={`rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-white text-emerald-800 shadow-xs border border-slate-200/80'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl<HistoryStatusFilter>
+              value={filterEstado}
+              onChange={setFilterEstado}
+              accent="blue"
+              fullWidth
+              size="sm"
+              options={[
+                { value: 'todas', label: t.conciliacion.estadoTodas },
+                { value: 'abiertas', label: t.conciliacion.estadoAbiertas },
+                { value: 'cerradas', label: t.conciliacion.estadoCerradas },
+              ]}
+            />
           </div>
         </div>
       </div>
@@ -1173,116 +1137,124 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
       {allItems.length === 0 ? (
         <EmptyStateBox title={t.conciliacion.emptyTitle} description={t.conciliacion.emptyDesc} />
       ) : filteredItems.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-xs text-slate-500">
+        <div className="ck-surface px-4 py-6 text-center text-xs text-slate-500">
           <Filter className="h-4 w-4 mx-auto mb-1.5 text-slate-400" />
           <p>{t.conciliacion.emptyFiltered}</p>
         </div>
       ) : (
         <>
           {/* Desktop History Table */}
-          <div className="hidden md:block rounded-2xl border border-slate-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
-            <div className="px-3.5 py-2 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+          <div className="hidden md:block ck-surface overflow-hidden">
+            <div className="px-3.5 py-2 border-b border-slate-100 bg-[#F7FAF8] flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
                 {t.conciliacion.historialTitle}
               </span>
-              <span className="text-[11px] text-slate-500 font-mono tabular-nums">
+              <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
                 {filteredItems.length}
               </span>
             </div>
             <StickyTableContainer maxHeightClass="max-h-[42vh]">
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2 px-3 text-left">{t.conciliacion.cuenta}</th>
-                  <th className="py-2 px-3 text-left">{t.conciliacion.periodo}</th>
-                  <th className="py-2 px-3 text-right">{t.conciliacion.saldoLibros}</th>
-                  <th className="py-2 px-3 text-right">{t.conciliacion.saldoBanco}</th>
-                  <th className="py-2 px-3 text-right">{t.conciliacion.diferencia}</th>
-                  <th className="py-2 px-3 text-left">{t.conciliacion.estado}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredItems.map((c) => {
-                  const isSelected = c.id === selectedId;
-                  const closed = isConciliacionClosed(c);
-                  const cMoneda = c.moneda || resolveAccountForItem(c)?.moneda || 'Bs';
-                  const diff =
-                    c.diferencia !== null && c.diferencia !== undefined
-                      ? c.diferencia
-                      : c.saldoBanco !== null &&
-                          c.saldoBanco !== undefined &&
-                          c.saldoLibros !== null &&
-                          c.saldoLibros !== undefined
-                        ? round2(c.saldoBanco - c.saldoLibros)
-                        : null;
-                  const zero = isZeroDiff(diff);
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
+                    <th className="py-2 px-3 text-left">{t.conciliacion.cuenta}</th>
+                    <th className="py-2 px-3 text-left">{t.conciliacion.periodo}</th>
+                    <th className="py-2 px-3 text-right">{t.conciliacion.saldoLibros}</th>
+                    <th className="py-2 px-3 text-right">{t.conciliacion.saldoBanco}</th>
+                    <th className="py-2 px-3 text-right">{t.conciliacion.diferencia}</th>
+                    <th className="py-2 px-3 text-left">{t.conciliacion.estado}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredItems.map((c) => {
+                    const isSelected = c.id === selectedId;
+                    const closed = isConciliacionClosed(c);
+                    const cMoneda = c.moneda || resolveAccountForItem(c)?.moneda || 'Bs';
+                    const diff =
+                      c.diferencia !== null && c.diferencia !== undefined
+                        ? c.diferencia
+                        : c.saldoBanco !== null &&
+                            c.saldoBanco !== undefined &&
+                            c.saldoLibros !== null &&
+                            c.saldoLibros !== undefined
+                          ? round2(c.saldoBanco - c.saldoLibros)
+                          : null;
+                    const zero = isZeroDiff(diff);
 
-                  return (
-                    <tr
-                      key={c.id}
-                      onClick={() => setSelectedId(c.id)}
-                      className={`cursor-pointer transition-colors ${
-                        isSelected
-                          ? 'bg-emerald-50/70'
-                          : 'hover:bg-slate-50/80'
-                      }`}
-                    >
-                      <td className="py-2 px-3 font-medium text-slate-900">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate">{getCleanAccountLabel(c)}</span>
-                          <span className="text-[10px] font-mono font-semibold text-slate-400 shrink-0">
-                            {cMoneda}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">
-                        {formatPeriod(c)}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                        {formatAmount(c.saldoLibros, lang)}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                        {formatAmount(c.saldoBanco, lang)}
-                      </td>
-                      <td
-                        className={`py-2 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
-                          diff === null
-                            ? 'text-slate-500'
-                            : zero
-                              ? 'text-emerald-700'
-                              : 'text-red-700'
+                    return (
+                      <tr
+                        key={c.id}
+                        onClick={() => setSelectedId(c.id)}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-[#EDF4FC]/85'
+                            : 'hover:bg-slate-50/80'
                         }`}
                       >
-                        {formatAmount(diff, lang)}
-                      </td>
-                      <td className="py-2 px-3 whitespace-nowrap">
-                        {closed ? (
-                          <span className="inline-flex items-center gap-1 text-slate-600 font-medium">
-                            <Lock className="h-3 w-3 text-slate-500" />
-                            {t.conciliacion.cerrada}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                            <Clock className="h-3 w-3" />
-                            {t.conciliacion.abierta}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                        <td className="py-2 px-3 font-semibold text-slate-900">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate">{getCleanAccountLabel(c)}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${
+                                cMoneda === 'USD'
+                                  ? 'bg-[#E5F5ED] text-[#006B52]'
+                                  : 'bg-[#EDF4FC] text-[#1B5EA8]'
+                              }`}
+                            >
+                              {cMoneda}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-2 px-3 tabular-nums text-slate-600 whitespace-nowrap">
+                          {formatPeriod(c)}
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums text-slate-800 whitespace-nowrap">
+                          {formatAmount(c.saldoLibros, lang)}
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums text-slate-800 whitespace-nowrap">
+                          {formatAmount(c.saldoBanco, lang)}
+                        </td>
+                        <td
+                          className={`py-2 px-3 text-right tabular-nums font-bold whitespace-nowrap ${
+                            diff === null
+                              ? 'text-slate-500'
+                              : zero
+                                ? 'text-[#006B52]'
+                                : 'text-[#DC4545]'
+                          }`}
+                        >
+                          {formatAmount(diff, lang)}
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          {closed ? (
+                            <span className="inline-flex items-center gap-1 text-slate-600 font-medium">
+                              <Lock className="h-3 w-3 text-slate-500" />
+                              {t.conciliacion.cerrada}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[#2476D2] font-semibold">
+                              <Clock className="h-3 w-3" />
+                              {t.conciliacion.abierta}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </StickyTableContainer>
           </div>
 
           {/* Mobile History Cards (zero horizontal scroll) */}
           <div className="md:hidden space-y-2">
             <div className="flex items-center justify-between px-0.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
                 {t.conciliacion.historialTitle}
               </span>
-              <span className="text-[11px] font-mono text-slate-500">{filteredItems.length}</span>
+              <span className="text-[11px] font-semibold tabular-nums text-slate-500">
+                {filteredItems.length}
+              </span>
             </div>
             {filteredItems.map((c) => {
               const isSelected = c.id === selectedId;
@@ -1304,23 +1276,33 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                   key={c.id}
                   type="button"
                   onClick={() => setSelectedId(c.id)}
-                  className={`w-full text-left rounded-xl border p-3 transition-colors cursor-pointer ${
+                  className={`w-full text-left rounded-2xl border p-3.5 transition-colors cursor-pointer ${
                     isSelected
-                      ? 'border-emerald-500 bg-emerald-50/40'
-                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                      ? 'border-[#2476D2] bg-[#EDF4FC]/60 shadow-[0_2px_8px_rgba(36,118,210,0.12)]'
+                      : 'border-slate-200/85 bg-white hover:bg-slate-50 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 truncate">
-                        {getCleanAccountLabel(c)}{' '}
-                        <span className="font-mono text-[10px] text-slate-500">{cMoneda}</span>
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500 mt-0.5">{formatPeriod(c)}</p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-[13px] font-semibold text-slate-900 truncate">
+                          {getCleanAccountLabel(c)}
+                        </p>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${
+                            cMoneda === 'USD'
+                              ? 'bg-[#E5F5ED] text-[#006B52]'
+                              : 'bg-[#EDF4FC] text-[#1B5EA8]'
+                          }`}
+                        >
+                          {cMoneda}
+                        </span>
+                      </div>
+                      <p className="text-[11px] tabular-nums text-slate-500 mt-0.5">{formatPeriod(c)}</p>
                     </div>
                     <span
                       className={`inline-flex items-center gap-1 text-[11px] font-semibold shrink-0 ${
-                        closed ? 'text-slate-600' : 'text-emerald-700'
+                        closed ? 'text-slate-600' : 'text-[#2476D2]'
                       }`}
                     >
                       {closed ? <Lock className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
@@ -1330,21 +1312,21 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                   <div className="grid grid-cols-3 gap-2 mt-2.5 pt-2 border-t border-slate-100 text-[11px]">
                     <div>
                       <span className="block text-slate-400">{t.conciliacion.saldoLibros}</span>
-                      <span className="font-mono tabular-nums font-medium text-slate-800">
+                      <span className="tabular-nums font-semibold text-slate-800">
                         {formatAmount(c.saldoLibros, lang)}
                       </span>
                     </div>
                     <div>
                       <span className="block text-slate-400">{t.conciliacion.saldoBanco}</span>
-                      <span className="font-mono tabular-nums font-medium text-slate-800">
+                      <span className="tabular-nums font-semibold text-slate-800">
                         {formatAmount(c.saldoBanco, lang)}
                       </span>
                     </div>
                     <div className="text-right">
                       <span className="block text-slate-400">{t.conciliacion.diferencia}</span>
                       <span
-                        className={`font-mono tabular-nums font-semibold ${
-                          diff === null ? 'text-slate-500' : zero ? 'text-emerald-700' : 'text-red-700'
+                        className={`tabular-nums font-bold ${
+                          diff === null ? 'text-slate-500' : zero ? 'text-[#006B52]' : 'text-[#DC4545]'
                         }`}
                       >
                         {formatAmount(diff, lang)}
@@ -1362,18 +1344,24 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
       {selectedItem && (
         <section className="space-y-3 pt-1">
           {/* Summary Bar */}
-          <div className="rounded-xl border border-slate-200 bg-white">
-            <div className="px-4 py-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 bg-slate-50/50 rounded-t-xl">
+          <div className="ck-surface overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 bg-[#EDF4FC]/45">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <h2 className="text-sm font-bold text-slate-900 truncate">
                     {getCleanAccountLabel(selectedItem)}
                   </h2>
-                  <span className="text-[11px] font-mono font-semibold text-slate-500">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                      displayMoneda === 'USD'
+                        ? 'bg-[#E5F5ED] text-[#006B52]'
+                        : 'bg-[#EDF4FC] text-[#1B5EA8]'
+                    }`}
+                  >
                     {displayMoneda}
                   </span>
                   <span className="text-slate-300">·</span>
-                  <span className="text-xs font-mono text-slate-600">
+                  <span className="text-xs tabular-nums text-slate-600">
                     {formatPeriod(selectedItem)}
                   </span>
                 </div>
@@ -1390,8 +1378,8 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
               </div>
 
               <div className="no-print flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-                <ExcelExportButton
-                  onExport={async () => {
+                <ResponsiveExportBar
+                  onExportExcel={async () => {
                     setBannerError(null);
                     await exportConciliacionXlsx(
                       {
@@ -1406,12 +1394,8 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                       lang
                     );
                   }}
-                  onError={(msg) => setBannerError(msg)}
-                />
-
-                <ReportPrintActions
-                  compactOnMobile
-                  buildSource={() => ({
+                  onExcelError={(msg) => setBannerError(msg)}
+                  buildPrintSource={() => ({
                     reportId: 'conciliacion',
                     conciliacion: selectedItem,
                     detalles: visibleDetails,
@@ -1439,120 +1423,85 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                           ? t.conciliacion.cerrarRequiereVerificados
                           : undefined
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#009B70] hover:bg-[#006B52] disabled:bg-slate-200 disabled:text-slate-500 text-white px-3 py-1.5 min-h-[38px] sm:min-h-[32px] text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                   >
                     <Lock className="h-3.5 w-3.5" />
                     <span>{closing ? t.conciliacion.cerrando : t.conciliacion.cerrarConciliacion}</span>
                   </button>
                 )}
 
-                {/* Vertical Three-Dots Actions Menu */}
-                <div className="relative" ref={actionsMenuRef}>
-                  <button
-                    type="button"
-                    aria-label={t.conciliacion.masAcciones}
-                    aria-haspopup="menu"
-                    aria-expanded={actionsMenuOpen}
-                    onClick={() => setActionsMenuOpen((prev) => !prev)}
-                    className={`relative inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 p-1.5 transition-colors cursor-pointer min-h-[30px] min-w-[30px] ${
-                      actionsMenuOpen ? 'bg-slate-100 border-slate-300 text-slate-900' : ''
-                    }`}
-                  >
-                    <MoreVertical className="h-4 w-4" />
-                    {!selectedClosed && enriched?.localDriftDetected && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white"
-                      />
-                    )}
-                  </button>
-
-                  {actionsMenuOpen && (
-                    <div
-                      role="menu"
-                      className="absolute right-0 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white shadow-lg py-1 z-30"
-                    >
-                      {!selectedClosed ? (
-                        <>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            disabled={!online}
-                            onClick={openEditModal}
-                            className="w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-2.5 cursor-pointer"
-                          >
-                            <Pencil className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                            <span>{t.conciliacion.editarConciliacion}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            role="menuitem"
-                            disabled={!online || updatingMovements}
-                            onClick={() => {
-                              setActionsMenuOpen(false);
-                              void handleRefreshMovements();
-                            }}
-                            className="w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center justify-between gap-2 cursor-pointer"
-                          >
-                            <span className="flex items-center gap-2.5">
-                              <RefreshCw
-                                className={`h-3.5 w-3.5 text-slate-500 shrink-0 ${
-                                  updatingMovements ? 'animate-spin' : ''
-                                }`}
-                              />
-                              <span>
-                                {updatingMovements
-                                  ? t.conciliacion.actualizando
-                                  : t.conciliacion.actualizarMovimientos}
-                              </span>
-                            </span>
-                            {enriched?.localDriftDetected && (
-                              <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
-                            )}
-                          </button>
-
-                          <div className="my-1 border-t border-slate-100" />
-
-                          <button
-                            type="button"
-                            role="menuitem"
-                            disabled={!online || deleting}
-                            onClick={openDeleteModal}
-                            className="w-full px-3 py-2 text-left text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 flex items-center gap-2.5 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5 text-red-600 shrink-0" />
-                            <span>{t.conciliacion.eliminarConciliacion}</span>
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={!online || reopening}
-                          onClick={openReopenModal}
-                          className="w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-2.5 cursor-pointer"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                          <span>{t.conciliacion.reabrirConciliacion}</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
+                {/* Vertical Three-Dots Actions Menu (macOS popover on desktop, iOS Liquid Glass sheet on mobile) */}
+                <div className="relative">
+                  <ContextMenuButton
+                    ariaLabel={t.conciliacion.masAcciones}
+                    title={getCleanAccountLabel(selectedItem)}
+                    cancelLabel={t.conciliacion.cancelar}
+                    triggerIcon={
+                      <span className="relative inline-flex items-center justify-center">
+                        <MoreVertical className="h-4 w-4" />
+                        {!selectedClosed && enriched?.localDriftDetected && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-[#E89B19] ring-2 ring-white"
+                          />
+                        )}
+                      </span>
+                    }
+                    triggerClassName="inline-flex items-center justify-center rounded-xl border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 min-h-[38px] min-w-[38px] sm:min-h-[32px] sm:min-w-[32px] transition-colors cursor-pointer shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                    items={
+                      !selectedClosed
+                        ? [
+                            {
+                              id: 'edit',
+                              label: t.conciliacion.editarConciliacion,
+                              icon: Pencil,
+                              disabled: !online,
+                              onClick: openEditModal,
+                            },
+                            {
+                              id: 'refresh-movs',
+                              label: updatingMovements
+                                ? t.conciliacion.actualizando
+                                : t.conciliacion.actualizarMovimientos,
+                              icon: RefreshCw,
+                              disabled: !online || updatingMovements,
+                              onClick: () => void handleRefreshMovements(),
+                            },
+                            {
+                              id: 'delete',
+                              label: t.conciliacion.eliminarConciliacion,
+                              icon: Trash2,
+                              disabled: !online || deleting,
+                              destructive: true,
+                              dividerBefore: true,
+                              onClick: openDeleteModal,
+                            },
+                          ]
+                        : [
+                            {
+                              id: 'reopen',
+                              label: t.conciliacion.reabrirConciliacion,
+                              icon: RotateCcw,
+                              disabled: !online || reopening,
+                              onClick: openReopenModal,
+                            },
+                          ]
+                    }
+                  />
                 </div>
               </div>
             </div>
 
             {/* Drift notice when local movements changed since last calculation */}
             {!selectedClosed && enriched?.localDriftDetected && (
-              <div className="px-4 py-2 bg-amber-50/70 border-b border-amber-200/80 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 py-2 bg-[#FFF9EE] border-b border-amber-200/80 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                  <AlertTriangle className="h-3.5 w-3.5 text-[#E89B19] shrink-0" />
                   {t.conciliacion.driftHint}
                 </span>
                 <div className="flex items-center gap-2 shrink-0">
                   {enriched.localSaldoLibros !== null && (
-                    <span className="font-mono tabular-nums font-semibold">
+                    <span className="tabular-nums font-bold">
                       {formatAmount(enriched.localSaldoLibros, lang)} {displayMoneda}
                     </span>
                   )}
@@ -1560,7 +1509,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                     type="button"
                     disabled={!online || updatingMovements}
                     onClick={() => void handleRefreshMovements()}
-                    className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3 w-3 ${updatingMovements ? 'animate-spin' : ''}`} />
                     {t.conciliacion.actualizarMovimientos}
@@ -1572,21 +1521,21 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
             {/* 4 Key Summary Figures */}
             <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100">
               <div className="p-3.5">
-                <span className="block text-[11px] font-medium text-slate-500">
+                <span className="block text-[11px] font-semibold text-slate-500">
                   {t.conciliacion.saldoLibros}
                 </span>
-                <p className="mt-1 text-base font-bold font-mono tabular-nums text-slate-900">
+                <p className="mt-1 text-base font-bold tabular-nums text-slate-900">
                   {formatAmount(displaySaldoLibros, lang)}{' '}
                   <span className="text-xs font-semibold text-slate-500">{displayMoneda}</span>
                 </p>
-                <span className="block text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">
+                <span className="block text-[11px] text-slate-400 mt-0.5 tabular-nums">
                   {t.conciliacion.saldoInicial}: {formatAmount(displaySaldoInicial, lang)} {displayMoneda}
                 </span>
               </div>
 
               <div className="p-3.5">
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="block text-[11px] font-medium text-slate-500">
+                  <span className="block text-[11px] font-semibold text-slate-500">
                     {t.conciliacion.saldoBanco}
                   </span>
                   {!selectedClosed && (
@@ -1596,13 +1545,13 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                       onClick={openEditModal}
                       title={t.conciliacion.editarSaldoRapido}
                       aria-label={t.conciliacion.editarSaldoRapido}
-                      className="no-print inline-flex items-center justify-center rounded-md p-1 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 transition-colors cursor-pointer"
+                      className="no-print inline-flex items-center justify-center rounded-lg p-1 text-slate-400 hover:text-[#2476D2] hover:bg-[#EDF4FC] disabled:opacity-40 transition-colors cursor-pointer"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
                   )}
                 </div>
-                <p className="mt-1 text-base font-bold font-mono tabular-nums text-slate-900">
+                <p className="mt-1 text-base font-bold tabular-nums text-slate-900">
                   {formatAmount(displaySaldoBanco, lang)}{' '}
                   <span className="text-xs font-semibold text-slate-500">{displayMoneda}</span>
                 </p>
@@ -1614,16 +1563,16 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
               </div>
 
               <div className="p-3.5">
-                <span className="block text-[11px] font-medium text-slate-500">
+                <span className="block text-[11px] font-semibold text-slate-500">
                   {t.conciliacion.diferencia}
                 </span>
                 <p
-                  className={`mt-1 text-base font-bold font-mono tabular-nums ${
+                  className={`mt-1 text-base font-bold tabular-nums ${
                     displayDiferencia === null
                       ? 'text-slate-500'
                       : diffIsZero
-                        ? 'text-emerald-700'
-                        : 'text-red-700'
+                        ? 'text-[#006B52]'
+                        : 'text-[#DC4545]'
                   }`}
                 >
                   {formatAmount(displayDiferencia, lang)}{' '}
@@ -1632,7 +1581,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                 {displayDiferencia !== null && (
                   <span
                     className={`inline-flex items-center gap-1 text-[11px] font-semibold mt-0.5 ${
-                      diffIsZero ? 'text-emerald-700' : 'text-red-700'
+                      diffIsZero ? 'text-[#006B52]' : 'text-[#DC4545]'
                     }`}
                   >
                     {diffIsZero ? (
@@ -1651,16 +1600,16 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
               </div>
 
               <div className="p-3.5">
-                <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
                   <span>{t.conciliacion.progresoVerificacion}</span>
-                  <span className="font-mono tabular-nums font-semibold text-slate-700">
+                  <span className="tabular-nums font-bold text-slate-700">
                     {verifiedCount} / {totalRequiredCount}
                   </span>
                 </div>
                 <div className="mt-2 h-2 w-full rounded-full bg-slate-100 overflow-hidden">
                   <div
                     className={`h-full transition-all ${
-                      allRequiredVerified ? 'bg-emerald-600' : 'bg-emerald-500'
+                      allRequiredVerified ? 'bg-[#009B70]' : 'bg-[#2476D2]'
                     }`}
                     style={{ width: `${verificationPct}%` }}
                   />
@@ -1677,14 +1626,14 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
           </div>
 
           {/* Movement Verification Toolbar & List */}
-          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="p-3 border-b border-slate-200 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div className="ck-surface overflow-hidden">
+            <div className="p-3 border-b border-slate-200/80 bg-[#F7FAF8] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold text-slate-800">
                   {t.conciliacion.detalleTitle}
                 </span>
                 {loadingDetailServer && (
-                  <RefreshCw className="h-3.5 w-3.5 text-emerald-600 animate-spin" />
+                  <RefreshCw className="h-3.5 w-3.5 text-[#2476D2] animate-spin" />
                 )}
                 {displayMoneda === 'USD' && (
                   <span className="text-[11px] text-slate-500">
@@ -1694,28 +1643,17 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
               </div>
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                <div className="grid grid-cols-3 rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
-                  {(
-                    [
-                      { id: 'todos', label: t.conciliacion.todosMovimientos },
-                      { id: 'verificados', label: t.conciliacion.soloVerificados },
-                      { id: 'pendientes', label: t.conciliacion.soloPendientes },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setMovFilter(opt.id)}
-                      className={`rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
-                        movFilter === opt.id
-                          ? 'bg-emerald-50 text-emerald-800'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl<MovementStatusFilter>
+                  value={movFilter}
+                  onChange={setMovFilter}
+                  accent="blue"
+                  size="xs"
+                  options={[
+                    { value: 'todos', label: t.conciliacion.todosMovimientos },
+                    { value: 'verificados', label: t.conciliacion.soloVerificados },
+                    { value: 'pendientes', label: t.conciliacion.soloPendientes },
+                  ]}
+                />
 
                 <div className="relative">
                   <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1724,7 +1662,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                     value={movQuery}
                     onChange={(e) => setMovQuery(e.target.value)}
                     placeholder={t.conciliacion.buscarMovimiento}
-                    className="w-full sm:w-52 rounded-lg border border-slate-200 bg-white pl-8 pr-7 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                    className="w-full sm:w-52 rounded-xl border border-slate-200 bg-white pl-8 pr-7 py-1.5 min-h-[36px] text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#2476D2] focus:outline-none"
                   />
                   {movQuery && (
                     <button
@@ -1742,7 +1680,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
             {visibleDetails.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-slate-500">
                 <p>{t.conciliacion.sinDetalle}</p>
-                <p className="mt-1 font-mono tabular-nums text-slate-700">
+                <p className="mt-1 tabular-nums text-slate-700 font-medium">
                   {t.conciliacion.saldoInicial}: {formatAmount(displaySaldoInicial, lang)} {displayMoneda}
                   {' · '}
                   {t.conciliacion.saldoFinal}: {formatAmount(enriched?.saldoFinal ?? displaySaldoLibros, lang)}{' '}
@@ -1759,7 +1697,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                 <StickyTableContainer className="hidden md:block" maxHeightClass="max-h-[calc(100dvh-280px)]">
                   <table className="w-full border-collapse text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                      <tr className="border-b border-slate-200 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
                         <th className="py-2 px-3 text-center w-20">{t.conciliacion.verificado}</th>
                         <th className="py-2 px-3 text-left">{t.conciliacion.fecha}</th>
                         <th className="py-2 px-3 text-left">{t.conciliacion.glosa1}</th>
@@ -1771,9 +1709,9 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {/* Saldo Inicial Row */}
-                      <tr className="bg-slate-50/70 font-medium text-slate-700">
+                      <tr className="bg-[#F7FAF8] font-medium text-slate-700">
                         <td className="py-2 px-3 text-center text-slate-400">—</td>
-                        <td className="py-2 px-3 font-mono whitespace-nowrap">
+                        <td className="py-2 px-3 tabular-nums whitespace-nowrap">
                           {selectedItem.fechaDesde ? formatDateDDMMYYYY(selectedItem.fechaDesde) : '—'}
                         </td>
                         <td className="py-2 px-3" colSpan={2}>
@@ -1781,7 +1719,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                         </td>
                         <td className="py-2 px-3 text-right text-slate-400">—</td>
                         <td className="py-2 px-3 text-right text-slate-400">—</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                        <td className="py-2 px-3 text-right tabular-nums font-bold text-slate-900 whitespace-nowrap">
                           {formatAmount(displaySaldoInicial, lang)} {displayMoneda}
                         </td>
                       </tr>
@@ -1797,7 +1735,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                           <tr
                             key={d.id}
                             className={`transition-colors ${
-                              d.verificado ? 'bg-emerald-50/25 hover:bg-emerald-50/50' : 'hover:bg-slate-50/70'
+                              d.verificado ? 'bg-[#E5F5ED]/35 hover:bg-[#E5F5ED]/60' : 'hover:bg-slate-50/70'
                             }`}
                           >
                             <td className="py-2 px-3 text-center">
@@ -1809,8 +1747,8 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                                 onClick={() => void handleToggleVerify(d)}
                                 className={`inline-flex h-5 w-5 items-center justify-center rounded border transition-colors ${
                                   d.verificado
-                                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                                    : 'bg-white border-slate-300 text-transparent hover:border-emerald-500'
+                                    ? 'bg-[#009B70] border-[#009B70] text-white'
+                                    : 'bg-white border-slate-300 text-transparent hover:border-[#2476D2]'
                                 } ${!canCheck ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                                 aria-label={d.verificado ? t.conciliacion.verificado : t.conciliacion.pendiente}
                               >
@@ -1821,7 +1759,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                                 )}
                               </button>
                             </td>
-                            <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">
+                            <td className="py-2 px-3 tabular-nums text-slate-600 whitespace-nowrap">
                               {formatDateDDMMYYYY(d.fecha)}
                             </td>
                             <td className="py-2 px-3 text-slate-900">
@@ -1829,11 +1767,11 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => openMovementInspection(d)}
-                                  className="text-left hover:text-emerald-700 inline-flex items-center gap-1 cursor-pointer group"
+                                  className="text-left hover:text-[#2476D2] inline-flex items-center gap-1 cursor-pointer group"
                                   title={t.conciliacion.verAsiento}
                                 >
                                   <span>{d.glosa1 || d.glosa || t.common.noData}</span>
-                                  <ExternalLink className="h-3 w-3 text-slate-300 group-hover:text-emerald-600 shrink-0" />
+                                  <ExternalLink className="h-3 w-3 text-slate-300 group-hover:text-[#2476D2] shrink-0" />
                                 </button>
                               ) : (
                                 <span>{d.glosa1 || d.glosa || t.common.noData}</span>
@@ -1842,13 +1780,13 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                             <td className="py-2 px-3 text-slate-500">
                               {d.glosa2 || '—'}
                             </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                            <td className="py-2 px-3 text-right tabular-nums text-slate-900 whitespace-nowrap">
                               {hasDebe ? formatAmount(d.debe, lang) : '—'}
                             </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                            <td className="py-2 px-3 text-right tabular-nums text-[#1E5CA8] whitespace-nowrap">
                               {hasHaber ? formatAmount(d.haber, lang) : '—'}
                             </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                            <td className="py-2 px-3 text-right tabular-nums font-bold text-slate-900 whitespace-nowrap">
                               {formatAmount(d.saldoAcumulado, lang)}
                             </td>
                           </tr>
@@ -1856,9 +1794,9 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                       })}
 
                       {/* Saldo Final Row */}
-                      <tr className="bg-slate-50 font-semibold text-slate-900 border-t border-slate-200">
+                      <tr className="bg-[#EFF4F2] font-semibold text-slate-900 border-t border-slate-200">
                         <td className="py-2 px-3 text-center text-slate-400">—</td>
-                        <td className="py-2 px-3 font-mono whitespace-nowrap">
+                        <td className="py-2 px-3 tabular-nums whitespace-nowrap">
                           {selectedItem.fechaHasta || selectedItem.fechaCorte
                             ? formatDateDDMMYYYY(selectedItem.fechaHasta || selectedItem.fechaCorte)
                             : '—'}
@@ -1868,7 +1806,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                         </td>
                         <td className="py-2 px-3 text-right text-slate-400">—</td>
                         <td className="py-2 px-3 text-right text-slate-400">—</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
+                        <td className="py-2 px-3 text-right tabular-nums font-bold text-slate-900 whitespace-nowrap">
                           {formatAmount(enriched?.saldoFinal ?? displaySaldoLibros, lang)} {displayMoneda}
                         </td>
                       </tr>
@@ -1878,9 +1816,9 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
 
                 {/* Mobile Compact Vertical Rows (ZERO horizontal scroll) */}
                 <div className="md:hidden divide-y divide-slate-100">
-                  <div className="px-3.5 py-2.5 bg-slate-50/70 flex items-center justify-between text-xs font-medium text-slate-700">
+                  <div className="px-3.5 py-2.5 bg-[#F7FAF8] flex items-center justify-between text-xs font-semibold text-slate-700">
                     <span>{t.conciliacion.saldoInicial}</span>
-                    <span className="font-mono tabular-nums font-semibold text-slate-900">
+                    <span className="tabular-nums font-bold text-slate-900">
                       {formatAmount(displaySaldoInicial, lang)} {displayMoneda}
                     </span>
                   </div>
@@ -1895,7 +1833,7 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                     return (
                       <div
                         key={d.id}
-                        className={`p-3 space-y-1.5 ${d.verificado ? 'bg-emerald-50/20' : 'bg-white'}`}
+                        className={`p-3 space-y-1.5 ${d.verificado ? 'bg-[#E5F5ED]/30' : 'bg-white'}`}
                       >
                         <div className="flex items-start gap-2.5">
                           <button
@@ -1904,26 +1842,26 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                             aria-checked={Boolean(d.verificado)}
                             disabled={!canCheck}
                             onClick={() => void handleToggleVerify(d)}
-                            className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
+                            className={`mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors ${
                               d.verificado
-                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                ? 'bg-[#009B70] border-[#009B70] text-white'
                                 : 'bg-white border-slate-300 text-transparent'
                             } ${!canCheck ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                             aria-label={d.verificado ? t.conciliacion.verificado : t.conciliacion.pendiente}
                           >
                             {rowVerifying ? (
-                              <RefreshCw className="h-3 w-3 animate-spin text-current" />
+                              <RefreshCw className="h-3.5 w-3.5 animate-spin text-current" />
                             ) : (
-                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <CheckCircle2 className="h-4 w-4" />
                             )}
                           </button>
 
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] font-mono text-slate-500">
+                              <span className="text-[11px] tabular-nums text-slate-500">
                                 {formatDateDDMMYYYY(d.fecha)}
                               </span>
-                              <span className="text-[11px] font-mono tabular-nums font-semibold text-slate-900">
+                              <span className="text-xs tabular-nums font-bold text-slate-900">
                                 {formatAmount(d.saldoAcumulado, lang)} {displayMoneda}
                               </span>
                             </div>
@@ -1932,13 +1870,13 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => openMovementInspection(d)}
-                                className="mt-0.5 text-left text-xs font-medium text-slate-900 hover:text-emerald-700 inline-flex items-start gap-1 cursor-pointer"
+                                className="mt-0.5 text-left text-[13px] font-medium text-slate-900 hover:text-[#2476D2] inline-flex items-start gap-1 cursor-pointer"
                               >
                                 <span className="break-words">{d.glosa1 || d.glosa || t.common.noData}</span>
-                                <ExternalLink className="h-3 w-3 mt-0.5 text-slate-400 shrink-0" />
+                                <ExternalLink className="h-3 w-3 mt-1 text-slate-400 shrink-0" />
                               </button>
                             ) : (
-                              <p className="mt-0.5 text-xs font-medium text-slate-900 break-words">
+                              <p className="mt-0.5 text-[13px] font-medium text-slate-900 break-words">
                                 {d.glosa1 || d.glosa || t.common.noData}
                               </p>
                             )}
@@ -1948,21 +1886,21 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                             )}
 
                             <div className="flex items-center justify-between gap-3 mt-1.5 text-[11px]">
-                              <div className="flex items-center gap-3 font-mono tabular-nums">
+                              <div className="flex items-center gap-3 tabular-nums">
                                 {hasDebe && (
-                                  <span className="text-emerald-800">
+                                  <span className="font-semibold text-slate-800">
                                     {t.conciliacion.debe}: {formatAmount(d.debe, lang)}
                                   </span>
                                 )}
                                 {hasHaber && (
-                                  <span className="text-slate-700">
+                                  <span className="font-semibold text-[#1E5CA8]">
                                     {t.conciliacion.haber}: {formatAmount(d.haber, lang)}
                                   </span>
                                 )}
                               </div>
                               <span
-                                className={`font-medium ${
-                                  d.verificado ? 'text-emerald-700' : 'text-slate-400'
+                                className={`font-semibold ${
+                                  d.verificado ? 'text-[#006B52]' : 'text-slate-400'
                                 }`}
                               >
                                 {d.verificado ? t.conciliacion.verificado : t.conciliacion.pendiente}
@@ -1974,9 +1912,9 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
                     );
                   })}
 
-                  <div className="px-3.5 py-2.5 bg-slate-50 flex items-center justify-between text-xs font-semibold text-slate-900">
+                  <div className="px-3.5 py-2.5 bg-[#EFF4F2] flex items-center justify-between text-xs font-bold text-slate-900">
                     <span>{t.conciliacion.saldoFinal}</span>
-                    <span className="font-mono tabular-nums font-bold">
+                    <span className="tabular-nums">
                       {formatAmount(enriched?.saldoFinal ?? displaySaldoLibros, lang)} {displayMoneda}
                     </span>
                   </div>
@@ -1987,563 +1925,592 @@ export const ConciliacionView: React.FC<ConciliacionViewProps> = ({
         </section>
       )}
 
-      {/* Modal: Nueva Conciliación */}
-      {createOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-3 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden my-auto">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                {t.conciliacion.nuevaConciliacion}
-              </h3>
-              <button
-                type="button"
-                disabled={creating}
-                onClick={() => setCreateOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      {/* Mobile Filters Bottom Sheet */}
+      <AdaptiveModal
+        open={mobileFiltersOpen}
+        onClose={() => setMobileFiltersOpen(false)}
+        title={t.common.filtros}
+        maxWidthClass="sm:max-w-md"
+        footer={
+          <div className="flex items-center justify-between w-full gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setFilterAccount('');
+                setFilterEstado('todas');
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+            >
+              {t.conciliacion.estadoTodas}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen(false)}
+              className="rounded-xl bg-[#2476D2] px-5 py-2 min-h-[40px] text-xs font-semibold text-white hover:bg-[#1B5EA8] cursor-pointer"
+            >
+              {t.common.cerrar}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div>
+            <label
+              htmlFor="conc-filter-account-m"
+              className="block text-[11px] font-semibold text-slate-600 mb-1.5"
+            >
+              {t.conciliacion.filtroCuenta}
+            </label>
+            <select
+              id="conc-filter-account-m"
+              value={filterAccount}
+              onChange={(e) => setFilterAccount(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#2476D2] focus:outline-none min-h-[42px]"
+            >
+              <option value="">{t.conciliacion.todasCuentas}</option>
+              {filterAccountOptions.map((opt) => (
+                <option key={opt.key} value={opt.key}>
+                  {opt.label}
+                  {opt.moneda ? ` (${opt.moneda})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
 
-            <form onSubmit={(e) => void handleCreateSubmit(e)} className="p-4 space-y-3.5">
-              {createError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                  <span>{createError}</span>
-                </div>
-              )}
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-semibold text-slate-700">
-                    {t.conciliacion.cuenta}
-                  </label>
-                  {selectedNewAccount && (
-                    <span className="text-[11px] text-slate-500">
-                      {t.conciliacion.moneda}:{' '}
-                      <strong className="font-mono text-slate-900">{newAccountCurrency}</strong>
-                    </span>
-                  )}
-                </div>
-                <AccountCombobox
-                  accounts={bankAccounts}
-                  value={newCuentaId}
-                  onChange={(id) => setNewCuentaId(id)}
-                  prioritizeDisponibilidad
-                  hideCode
-                  disabled={creating}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="new-conc-desde"
-                    className="block text-[11px] font-semibold text-slate-700 mb-1"
-                  >
-                    {t.conciliacion.fechaDesde}
-                  </label>
-                  <input
-                    id="new-conc-desde"
-                    type="date"
-                    max={todayIsoDate()}
-                    value={newFechaDesde}
-                    onChange={(e) => setNewFechaDesde(e.target.value)}
-                    disabled={creating}
-                    required
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none min-h-[38px]"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="new-conc-hasta"
-                    className="block text-[11px] font-semibold text-slate-700 mb-1"
-                  >
-                    {t.conciliacion.fechaHasta}
-                  </label>
-                  <input
-                    id="new-conc-hasta"
-                    type="date"
-                    max={todayIsoDate()}
-                    value={newFechaHasta}
-                    onChange={(e) => setNewFechaHasta(e.target.value)}
-                    disabled={creating}
-                    required
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none min-h-[38px]"
-                  />
-                </div>
-              </div>
-
-              {newPreview && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500">{t.conciliacion.saldoInicial}</span>
-                    <span className="font-mono tabular-nums text-slate-700">
-                      {formatAmount(newPreview.saldoInicial, lang)} {newAccountCurrency}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-600 font-medium">
-                      {t.conciliacion.saldoLibros}
-                    </span>
-                    <span className="font-mono tabular-nums font-bold text-slate-900">
-                      {formatAmount(newPreview.saldoFinal, lang)} {newAccountCurrency}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span>{t.conciliacion.movimientosEnPeriodo}</span>
-                    <span className="font-mono tabular-nums">{newPreview.rows.length}</span>
-                  </div>
-                  {newAccountCurrency === 'USD' && (
-                    <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-200/70">
-                      {t.conciliacion.exclusionAjusteTc}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="new-conc-banco"
-                  className="block text-xs font-semibold text-slate-800 mb-1.5"
-                >
-                  {t.conciliacion.saldoBanco}
-                </label>
-                <MonetaryInput
-                  id="new-conc-banco"
-                  value={newSaldoBancoText}
-                  onChange={setNewSaldoBancoText}
-                  currency={newAccountCurrency}
-                  placeholder={t.conciliacion.saldoExtractoPlaceholder}
-                  helperText={t.conciliacion.saldoExtractoHelper}
-                  disabled={creating}
-                  required
-                  prominent
-                />
-                {newLiveDiferencia !== null && (
-                  <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-600">{t.conciliacion.diferencia}</span>
-                    <span
-                      className={`font-mono tabular-nums font-bold ${
-                        isZeroDiff(newLiveDiferencia) ? 'text-emerald-700' : 'text-red-700'
-                      }`}
-                    >
-                      {formatAmount(newLiveDiferencia, lang)} {newAccountCurrency}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label
-                  htmlFor="new-conc-obs"
-                  className="block text-[11px] font-semibold text-slate-700 mb-1"
-                >
-                  {t.conciliacion.observacionOpcional}
-                </label>
-                <input
-                  id="new-conc-obs"
-                  type="text"
-                  value={newObservacion}
-                  onChange={(e) => setNewObservacion(e.target.value)}
-                  placeholder={t.conciliacion.observacionPlaceholder}
-                  disabled={creating}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none min-h-[38px]"
-                />
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={creating}
-                  onClick={() => setCreateOpen(false)}
-                  className="rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 cursor-pointer"
-                >
-                  {t.conciliacion.cancelar}
-                </button>
-                <button
-                  type="submit"
-                  disabled={creating || !online}
-                  className="rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  {creating ? t.conciliacion.creando : t.conciliacion.crearBtn}
-                </button>
-              </div>
-            </form>
+          <div>
+            <span className="block text-[11px] font-semibold text-slate-600 mb-1.5">
+              {t.conciliacion.filtroEstado}
+            </span>
+            <SegmentedControl<HistoryStatusFilter>
+              value={filterEstado}
+              onChange={setFilterEstado}
+              accent="blue"
+              fullWidth
+              size="sm"
+              options={[
+                { value: 'todas', label: t.conciliacion.estadoTodas },
+                { value: 'abiertas', label: t.conciliacion.estadoAbiertas },
+                { value: 'cerradas', label: t.conciliacion.estadoCerradas },
+              ]}
+            />
           </div>
         </div>
-      )}
+      </AdaptiveModal>
 
-      {/* Modal: Editar Conciliación */}
-      {editModalOpen && selectedItem && !selectedClosed && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-3 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden my-auto">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                {t.conciliacion.editarConciliacion}
-              </h3>
-              <button
-                type="button"
-                disabled={savingEdit}
-                onClick={() => setEditModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+      {/* Modal: Nueva Conciliación */}
+      <AdaptiveModal
+        open={createOpen}
+        onClose={() => {
+          if (!creating) setCreateOpen(false);
+        }}
+        disableClose={creating}
+        title={t.conciliacion.nuevaConciliacion}
+        maxWidthClass="sm:max-w-lg"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={creating}
+              onClick={() => setCreateOpen(false)}
+              className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              {t.conciliacion.cancelar}
+            </button>
+            <button
+              type="submit"
+              form="conc-create-form"
+              disabled={creating || !online}
+              className="rounded-xl bg-[#2476D2] hover:bg-[#1B5EA8] disabled:opacity-50 text-white px-4 py-2 min-h-[40px] text-xs font-semibold cursor-pointer"
+            >
+              {creating ? t.conciliacion.creando : t.conciliacion.crearBtn}
+            </button>
+          </>
+        }
+      >
+        <form id="conc-create-form" onSubmit={(e) => void handleCreateSubmit(e)} className="space-y-3.5">
+          {createError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+              <span>{createError}</span>
+            </div>
+          )}
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-[11px] font-semibold text-slate-700">
+                {t.conciliacion.cuenta}
+              </label>
+              {selectedNewAccount && (
+                <span className="text-[11px] text-slate-500">
+                  {t.conciliacion.moneda}:{' '}
+                  <strong className="text-slate-900">{newAccountCurrency}</strong>
+                </span>
+              )}
+            </div>
+            <AccountCombobox
+              accounts={bankAccounts}
+              value={newCuentaId}
+              onChange={(id) => setNewCuentaId(id)}
+              prioritizeDisponibilidad
+              hideCode
+              disabled={creating}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="new-conc-desde"
+                className="block text-[11px] font-semibold text-slate-700 mb-1"
               >
-                <X className="h-4 w-4" />
-              </button>
+                {t.conciliacion.fechaDesde}
+              </label>
+              <input
+                id="new-conc-desde"
+                type="date"
+                max={todayIsoDate()}
+                value={newFechaDesde}
+                onChange={(e) => setNewFechaDesde(e.target.value)}
+                disabled={creating}
+                required
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs tabular-nums text-slate-900 focus:border-[#2476D2] focus:outline-none min-h-[40px]"
+              />
             </div>
 
-            <form onSubmit={(e) => void handleSaveEditModal(e)} className="p-4 space-y-3.5">
-              {editError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                  <span>{editError}</span>
-                </div>
+            <div>
+              <label
+                htmlFor="new-conc-hasta"
+                className="block text-[11px] font-semibold text-slate-700 mb-1"
+              >
+                {t.conciliacion.fechaHasta}
+              </label>
+              <input
+                id="new-conc-hasta"
+                type="date"
+                max={todayIsoDate()}
+                value={newFechaHasta}
+                onChange={(e) => setNewFechaHasta(e.target.value)}
+                disabled={creating}
+                required
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs tabular-nums text-slate-900 focus:border-[#2476D2] focus:outline-none min-h-[40px]"
+              />
+            </div>
+          </div>
+
+          {newPreview && (
+            <div className="rounded-xl border border-slate-200 bg-[#F7FAF8] p-3 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">{t.conciliacion.saldoInicial}</span>
+                <span className="tabular-nums text-slate-700">
+                  {formatAmount(newPreview.saldoInicial, lang)} {newAccountCurrency}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600 font-medium">
+                  {t.conciliacion.saldoLibros}
+                </span>
+                <span className="tabular-nums font-bold text-slate-900">
+                  {formatAmount(newPreview.saldoFinal, lang)} {newAccountCurrency}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span>{t.conciliacion.movimientosEnPeriodo}</span>
+                <span className="tabular-nums">{newPreview.rows.length}</span>
+              </div>
+              {newAccountCurrency === 'USD' && (
+                <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-200/70">
+                  {t.conciliacion.exclusionAjusteTc}
+                </p>
               )}
+            </div>
+          )}
 
-              {/* Read-only Bank Account & Currency */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="block text-[11px] font-medium text-slate-500">
-                    {t.conciliacion.cuenta}
-                  </span>
-                  <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                    {getCleanAccountLabel(selectedItem)}
-                  </p>
-                </div>
-                <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs font-mono font-bold text-slate-700 shrink-0">
-                  {displayMoneda}
-                </span>
-              </div>
-
-              {/* Period Dates */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="edit-conc-desde"
-                    className="block text-[11px] font-semibold text-slate-700 mb-1"
-                  >
-                    {t.conciliacion.fechaDesde}
-                  </label>
-                  <input
-                    id="edit-conc-desde"
-                    type="date"
-                    max={todayIsoDate()}
-                    value={editFechaDesde}
-                    onChange={(e) => setEditFechaDesde(e.target.value)}
-                    disabled={savingEdit}
-                    required
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none min-h-[38px]"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="edit-conc-hasta"
-                    className="block text-[11px] font-semibold text-slate-700 mb-1"
-                  >
-                    {t.conciliacion.fechaHasta}
-                  </label>
-                  <input
-                    id="edit-conc-hasta"
-                    type="date"
-                    max={todayIsoDate()}
-                    value={editFechaHasta}
-                    onChange={(e) => setEditFechaHasta(e.target.value)}
-                    disabled={savingEdit}
-                    required
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none min-h-[38px]"
-                  />
-                </div>
-              </div>
-
-              {/* Warning when period changed (verifications reset) */}
-              {editPeriodChanged && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-                  <span>{t.conciliacion.periodoCambioAviso}</span>
-                </div>
-              )}
-
-              {/* Saldo Contable */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-600">
-                  {editPeriodChanged ? t.conciliacion.vistaPreviaLocal : t.conciliacion.saldoLibros}
-                </span>
-                <span className="font-mono tabular-nums font-bold text-slate-900">
-                  {formatAmount(editSaldoContableDisplay, lang)} {displayMoneda}
-                </span>
-              </div>
-
-              {/* Focal Primary Input: Saldo Bancario Real */}
-              <div>
-                <label
-                  htmlFor="edit-conc-saldo-banco"
-                  className="block text-xs font-semibold text-slate-800 mb-1.5"
-                >
-                  {t.conciliacion.saldoBanco}
-                </label>
-                <MonetaryInput
-                  id="edit-conc-saldo-banco"
-                  value={editSaldoBancoText}
-                  onChange={setEditSaldoBancoText}
-                  currency={displayMoneda}
-                  placeholder={t.conciliacion.saldoExtractoPlaceholder}
-                  helperText={t.conciliacion.saldoExtractoHelper}
-                  disabled={savingEdit}
-                  required
-                  autoFocus
-                  prominent
-                />
-              </div>
-
-              {/* Live Recalculated Difference */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 flex items-center justify-between text-xs">
+          <div>
+            <label
+              htmlFor="new-conc-banco"
+              className="block text-xs font-semibold text-slate-800 mb-1.5"
+            >
+              {t.conciliacion.saldoBanco}
+            </label>
+            <MonetaryInput
+              id="new-conc-banco"
+              value={newSaldoBancoText}
+              onChange={setNewSaldoBancoText}
+              currency={newAccountCurrency}
+              placeholder={t.conciliacion.saldoExtractoPlaceholder}
+              helperText={t.conciliacion.saldoExtractoHelper}
+              disabled={creating}
+              required
+              prominent
+            />
+            {newLiveDiferencia !== null && (
+              <div className="mt-2 rounded-xl border border-slate-200 bg-[#F7FAF8] px-3 py-2 flex items-center justify-between text-xs">
                 <span className="font-medium text-slate-600">{t.conciliacion.diferencia}</span>
                 <span
-                  className={`font-mono tabular-nums text-sm font-bold ${
-                    editLiveDiferencia === null
-                      ? 'text-slate-500'
-                      : isZeroDiff(editLiveDiferencia)
-                        ? 'text-emerald-700'
-                        : 'text-red-700'
+                  className={`tabular-nums font-bold ${
+                    isZeroDiff(newLiveDiferencia) ? 'text-[#006B52]' : 'text-[#DC4545]'
                   }`}
                 >
-                  {editLiveDiferencia !== null
-                    ? `${formatAmount(editLiveDiferencia, lang)} ${displayMoneda}`
-                    : t.common.noData}
+                  {formatAmount(newLiveDiferencia, lang)} {newAccountCurrency}
                 </span>
               </div>
+            )}
+          </div>
 
-              {/* Observación */}
+          <div>
+            <label
+              htmlFor="new-conc-obs"
+              className="block text-[11px] font-semibold text-slate-700 mb-1"
+            >
+              {t.conciliacion.observacionOpcional}
+            </label>
+            <input
+              id="new-conc-obs"
+              type="text"
+              value={newObservacion}
+              onChange={(e) => setNewObservacion(e.target.value)}
+              placeholder={t.conciliacion.observacionPlaceholder}
+              disabled={creating}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#2476D2] focus:outline-none min-h-[40px]"
+            />
+          </div>
+        </form>
+      </AdaptiveModal>
+
+      {/* Modal: Editar Conciliación */}
+      <AdaptiveModal
+        open={Boolean(editModalOpen && selectedItem && !selectedClosed)}
+        onClose={() => {
+          if (!savingEdit) setEditModalOpen(false);
+        }}
+        disableClose={savingEdit}
+        title={t.conciliacion.editarConciliacion}
+        maxWidthClass="sm:max-w-lg"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={savingEdit}
+              onClick={() => setEditModalOpen(false)}
+              className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              {t.conciliacion.cancelar}
+            </button>
+            <button
+              type="submit"
+              form="conc-edit-form"
+              disabled={savingEdit || !online}
+              className="rounded-xl bg-[#2476D2] hover:bg-[#1B5EA8] disabled:opacity-50 text-white px-4 py-2 min-h-[40px] text-xs font-semibold cursor-pointer"
+            >
+              {savingEdit ? t.conciliacion.guardando : t.conciliacion.guardarCambios}
+            </button>
+          </>
+        }
+      >
+        {selectedItem && (
+          <form id="conc-edit-form" onSubmit={(e) => void handleSaveEditModal(e)} className="space-y-3.5">
+            {editError && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
+                <span>{editError}</span>
+              </div>
+            )}
+
+            <div className="rounded-xl border border-slate-200 bg-[#F7FAF8] px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  {t.conciliacion.cuenta}
+                </span>
+                <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                  {getCleanAccountLabel(selectedItem)}
+                </p>
+              </div>
+              <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs font-bold text-slate-700 shrink-0">
+                {displayMoneda}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label
-                  htmlFor="edit-conc-obs"
+                  htmlFor="edit-conc-desde"
                   className="block text-[11px] font-semibold text-slate-700 mb-1"
                 >
-                  {t.conciliacion.observacionOpcional}
+                  {t.conciliacion.fechaDesde}
                 </label>
                 <input
-                  id="edit-conc-obs"
-                  type="text"
-                  value={editObservacion}
-                  onChange={(e) => setEditObservacion(e.target.value)}
-                  placeholder={t.conciliacion.observacionPlaceholder}
+                  id="edit-conc-desde"
+                  type="date"
+                  max={todayIsoDate()}
+                  value={editFechaDesde}
+                  onChange={(e) => setEditFechaDesde(e.target.value)}
                   disabled={savingEdit}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none min-h-[38px]"
+                  required
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs tabular-nums text-slate-900 focus:border-[#2476D2] focus:outline-none min-h-[40px]"
                 />
               </div>
 
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
-                <button
-                  type="button"
+              <div>
+                <label
+                  htmlFor="edit-conc-hasta"
+                  className="block text-[11px] font-semibold text-slate-700 mb-1"
+                >
+                  {t.conciliacion.fechaHasta}
+                </label>
+                <input
+                  id="edit-conc-hasta"
+                  type="date"
+                  max={todayIsoDate()}
+                  value={editFechaHasta}
+                  onChange={(e) => setEditFechaHasta(e.target.value)}
                   disabled={savingEdit}
-                  onClick={() => setEditModalOpen(false)}
-                  className="rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 cursor-pointer"
-                >
-                  {t.conciliacion.cancelar}
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingEdit || !online}
-                  className="rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  {savingEdit ? t.conciliacion.guardando : t.conciliacion.guardarCambios}
-                </button>
+                  required
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs tabular-nums text-slate-900 focus:border-[#2476D2] focus:outline-none min-h-[40px]"
+                />
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+            </div>
+
+            {editPeriodChanged && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 text-[#E89B19] shrink-0 mt-0.5" />
+                <span>{t.conciliacion.periodoCambioAviso}</span>
+              </div>
+            )}
+
+            <div className="rounded-xl border border-slate-200 bg-[#F7FAF8] px-3.5 py-2.5 flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-600">
+                {editPeriodChanged ? t.conciliacion.vistaPreviaLocal : t.conciliacion.saldoLibros}
+              </span>
+              <span className="tabular-nums font-bold text-slate-900">
+                {formatAmount(editSaldoContableDisplay, lang)} {displayMoneda}
+              </span>
+            </div>
+
+            <div>
+              <label
+                htmlFor="edit-conc-saldo-banco"
+                className="block text-xs font-semibold text-slate-800 mb-1.5"
+              >
+                {t.conciliacion.saldoBanco}
+              </label>
+              <MonetaryInput
+                id="edit-conc-saldo-banco"
+                value={editSaldoBancoText}
+                onChange={setEditSaldoBancoText}
+                currency={displayMoneda}
+                placeholder={t.conciliacion.saldoExtractoPlaceholder}
+                helperText={t.conciliacion.saldoExtractoHelper}
+                disabled={savingEdit}
+                required
+                autoFocus
+                prominent
+              />
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-[#F7FAF8] px-3.5 py-2.5 flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-600">{t.conciliacion.diferencia}</span>
+              <span
+                className={`tabular-nums text-sm font-bold ${
+                  editLiveDiferencia === null
+                    ? 'text-slate-500'
+                    : isZeroDiff(editLiveDiferencia)
+                      ? 'text-[#006B52]'
+                      : 'text-[#DC4545]'
+                }`}
+              >
+                {editLiveDiferencia !== null
+                  ? `${formatAmount(editLiveDiferencia, lang)} ${displayMoneda}`
+                  : t.common.noData}
+              </span>
+            </div>
+
+            <div>
+              <label
+                htmlFor="edit-conc-obs"
+                className="block text-[11px] font-semibold text-slate-700 mb-1"
+              >
+                {t.conciliacion.observacionOpcional}
+              </label>
+              <input
+                id="edit-conc-obs"
+                type="text"
+                value={editObservacion}
+                onChange={(e) => setEditObservacion(e.target.value)}
+                placeholder={t.conciliacion.observacionPlaceholder}
+                disabled={savingEdit}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#2476D2] focus:outline-none min-h-[40px]"
+              />
+            </div>
+          </form>
+        )}
+      </AdaptiveModal>
 
       {/* Modal: Confirmar Cierre de Conciliación */}
-      {confirmCloseOpen && selectedItem && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-3">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                {t.conciliacion.cerrarConfirmTitle}
-              </h3>
-              <button
-                type="button"
-                disabled={closing}
-                onClick={() => setConfirmCloseOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <AdaptiveModal
+        open={Boolean(confirmCloseOpen && selectedItem)}
+        onClose={() => {
+          if (!closing) setConfirmCloseOpen(false);
+        }}
+        disableClose={closing}
+        title={t.conciliacion.cerrarConfirmTitle}
+        maxWidthClass="sm:max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={closing}
+              onClick={() => setConfirmCloseOpen(false)}
+              className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              {t.conciliacion.cancelar}
+            </button>
+            <button
+              type="button"
+              disabled={closing || !canCloseReconciliation}
+              onClick={() => void handleCloseConfirm()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#009B70] hover:bg-[#006B52] disabled:opacity-50 text-white px-4 py-2 min-h-[40px] text-xs font-semibold cursor-pointer"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              {closing ? t.conciliacion.cerrando : t.conciliacion.cerrarConciliacion}
+            </button>
+          </>
+        }
+      >
+        {selectedItem && (
+          <div className="space-y-3 text-xs text-slate-700">
+            <p>{t.conciliacion.cerrarConfirmDesc}</p>
 
-            <div className="p-4 space-y-3 text-xs text-slate-700">
-              <p>{t.conciliacion.cerrarConfirmDesc}</p>
-
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t.conciliacion.cuenta}</span>
-                  <span className="font-semibold text-slate-900">
-                    {getCleanAccountLabel(selectedItem)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t.conciliacion.periodo}</span>
-                  <span className="font-mono text-slate-800">{formatPeriod(selectedItem)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t.conciliacion.diferencia}</span>
-                  <span className="font-mono font-bold text-emerald-700">
-                    {formatAmount(displayDiferencia, lang)} {displayMoneda}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t.conciliacion.progresoVerificacion}</span>
-                  <span className="font-mono font-semibold text-emerald-700">
-                    {verifiedCount} / {totalRequiredCount}
-                  </span>
-                </div>
+            <div className="rounded-xl border border-slate-200 bg-[#F7FAF8] p-3 space-y-1.5">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">{t.conciliacion.cuenta}</span>
+                <span className="font-semibold text-slate-900 truncate">
+                  {getCleanAccountLabel(selectedItem)}
+                </span>
               </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={closing}
-                  onClick={() => setConfirmCloseOpen(false)}
-                  className="rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 cursor-pointer"
-                >
-                  {t.conciliacion.cancelar}
-                </button>
-                <button
-                  type="button"
-                  disabled={closing || !canCloseReconciliation}
-                  onClick={() => void handleCloseConfirm()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                  {closing ? t.conciliacion.cerrando : t.conciliacion.cerrarConciliacion}
-                </button>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">{t.conciliacion.periodo}</span>
+                <span className="tabular-nums text-slate-800">{formatPeriod(selectedItem)}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">{t.conciliacion.diferencia}</span>
+                <span className="tabular-nums font-bold text-[#006B52]">
+                  {formatAmount(displayDiferencia, lang)} {displayMoneda}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">{t.conciliacion.progresoVerificacion}</span>
+                <span className="tabular-nums font-semibold text-[#006B52]">
+                  {verifiedCount} / {totalRequiredCount}
+                </span>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </AdaptiveModal>
 
       {/* Modal: Confirmar Eliminación de Conciliación */}
-      {confirmDeleteOpen && selectedItem && !selectedClosed && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-3">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-red-700">
-                {t.conciliacion.eliminarConfirmTitle}
-              </h3>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setConfirmDeleteOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-3 text-xs text-slate-700">
-              <p className="leading-relaxed">{t.conciliacion.eliminarConfirmDesc}</p>
-
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-500">{t.conciliacion.cuenta}</span>
-                  <span className="font-semibold text-slate-900 truncate">
-                    {getCleanAccountLabel(selectedItem)}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-500">{t.conciliacion.periodo}</span>
-                  <span className="font-mono text-slate-800">{formatPeriod(selectedItem)}</span>
-                </div>
+      <AdaptiveModal
+        open={Boolean(confirmDeleteOpen && selectedItem && !selectedClosed)}
+        onClose={() => {
+          if (!deleting) setConfirmDeleteOpen(false);
+        }}
+        disableClose={deleting}
+        title={t.conciliacion.eliminarConfirmTitle}
+        maxWidthClass="sm:max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setConfirmDeleteOpen(false)}
+              className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              {t.conciliacion.cancelar}
+            </button>
+            <button
+              type="button"
+              disabled={deleting || !online}
+              onClick={() => void handleDeleteConfirm()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#DC4545] hover:bg-red-700 disabled:opacity-50 text-white px-4 py-2 min-h-[40px] text-xs font-semibold cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {deleting ? t.conciliacion.eliminando : t.conciliacion.confirmarEliminar}
+            </button>
+          </>
+        }
+      >
+        {selectedItem && (
+          <div className="space-y-3 text-xs text-slate-700">
+            <p className="leading-relaxed">{t.conciliacion.eliminarConfirmDesc}</p>
+            <div className="rounded-xl border border-slate-200 bg-[#F7FAF8] p-3 space-y-1.5">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">{t.conciliacion.cuenta}</span>
+                <span className="font-semibold text-slate-900 truncate">
+                  {getCleanAccountLabel(selectedItem)}
+                </span>
               </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={deleting}
-                  onClick={() => setConfirmDeleteOpen(false)}
-                  className="rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 cursor-pointer"
-                >
-                  {t.conciliacion.cancelar}
-                </button>
-                <button
-                  type="button"
-                  disabled={deleting || !online}
-                  onClick={() => void handleDeleteConfirm()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  {deleting ? t.conciliacion.eliminando : t.conciliacion.confirmarEliminar}
-                </button>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">{t.conciliacion.periodo}</span>
+                <span className="tabular-nums text-slate-800">{formatPeriod(selectedItem)}</span>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </AdaptiveModal>
 
       {/* Modal: Confirmar Reapertura de Conciliación */}
-      {confirmReopenOpen && selectedItem && selectedClosed && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-3">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                {t.conciliacion.reabrirConfirmTitle}
-              </h3>
-              <button
-                type="button"
-                disabled={reopening}
-                onClick={() => setConfirmReopenOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
+      <AdaptiveModal
+        open={Boolean(confirmReopenOpen && selectedItem && selectedClosed)}
+        onClose={() => {
+          if (!reopening) setConfirmReopenOpen(false);
+        }}
+        disableClose={reopening}
+        title={t.conciliacion.reabrirConfirmTitle}
+        maxWidthClass="sm:max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={reopening}
+              onClick={() => setConfirmReopenOpen(false)}
+              className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              {t.conciliacion.cancelar}
+            </button>
+            <button
+              type="button"
+              disabled={reopening || !online}
+              onClick={() => void handleReopenConfirm()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#2476D2] hover:bg-[#1B5EA8] disabled:opacity-50 text-white px-4 py-2 min-h-[40px] text-xs font-semibold cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {reopening ? t.conciliacion.reabriendo : t.conciliacion.confirmarReabrir}
+            </button>
+          </>
+        }
+      >
+        {selectedItem && (
+          <div className="space-y-3 text-xs text-slate-700">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900 flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 text-[#E89B19] shrink-0 mt-0.5" />
+              <span>{t.conciliacion.reabrirConfirmDesc}</span>
             </div>
 
-            <div className="p-4 space-y-3 text-xs text-slate-700">
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900 flex items-start gap-2">
-                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-                <span>{t.conciliacion.reabrirConfirmDesc}</span>
+            <div className="rounded-xl border border-slate-200 bg-[#F7FAF8] p-3 space-y-1.5">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">{t.conciliacion.cuenta}</span>
+                <span className="font-semibold text-slate-900 truncate">
+                  {getCleanAccountLabel(selectedItem)}
+                </span>
               </div>
-
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-500">{t.conciliacion.cuenta}</span>
-                  <span className="font-semibold text-slate-900 truncate">
-                    {getCleanAccountLabel(selectedItem)}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-500">{t.conciliacion.periodo}</span>
-                  <span className="font-mono text-slate-800">{formatPeriod(selectedItem)}</span>
-                </div>
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={reopening}
-                  onClick={() => setConfirmReopenOpen(false)}
-                  className="rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 cursor-pointer"
-                >
-                  {t.conciliacion.cancelar}
-                </button>
-                <button
-                  type="button"
-                  disabled={reopening || !online}
-                  onClick={() => void handleReopenConfirm()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  {reopening ? t.conciliacion.reabriendo : t.conciliacion.confirmarReabrir}
-                </button>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">{t.conciliacion.periodo}</span>
+                <span className="tabular-nums text-slate-800">{formatPeriod(selectedItem)}</span>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </AdaptiveModal>
 
       {/* Modal: Inspect Original Asiento / Historical Movement */}
       {inspectedRow && (

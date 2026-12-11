@@ -83,12 +83,12 @@ export const ExcelExportButton: React.FC<ExcelExportButtonProps> = ({
         title={t.excel.exportarExcel}
         aria-expanded={hasOptions ? menuOpen : undefined}
         aria-haspopup={hasOptions ? 'menu' : undefined}
-        className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 min-h-[36px] text-xs font-medium text-slate-700 hover:bg-slate-50 hover:border-emerald-300 hover:text-emerald-800 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${className}`}
+        className={`inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-3 py-1.5 min-h-[36px] text-xs font-semibold text-slate-700 hover:bg-[#E5F5ED]/60 hover:border-[#009B70]/45 hover:text-[#006B52] transition-colors cursor-pointer whitespace-nowrap shadow-[0_1px_2px_rgba(15,23,42,0.03)] disabled:opacity-45 disabled:cursor-not-allowed ${className}`}
       >
         {exporting ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600 shrink-0" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#009B70] shrink-0" />
         ) : (
-          <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+          <FileSpreadsheet className="h-3.5 w-3.5 text-[#009B70] shrink-0" />
         )}
         <span className={compactOnMobile ? 'hidden sm:inline' : ''}>
           {exporting ? t.excel.exportando : t.excel.exportarExcel}
@@ -101,7 +101,7 @@ export const ExcelExportButton: React.FC<ExcelExportButtonProps> = ({
       {hasOptions && menuOpen && !disabled && !exporting && (
         <div
           role="menu"
-          className="absolute right-0 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg z-30"
+          className="absolute right-0 mt-1.5 w-58 rounded-xl border border-slate-200/90 ck-glass-sheet p-1.5 shadow-xl z-30"
         >
           {options!.map((opt) => (
             <button
@@ -109,7 +109,7 @@ export const ExcelExportButton: React.FC<ExcelExportButtonProps> = ({
               type="button"
               role="menuitem"
               onClick={() => void runAction(opt.onSelect)}
-              className="w-full text-left rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 transition-colors cursor-pointer"
+              className="w-full text-left rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-[#E5F5ED] hover:text-[#006B52] transition-colors cursor-pointer"
             >
               {opt.label}
             </button>

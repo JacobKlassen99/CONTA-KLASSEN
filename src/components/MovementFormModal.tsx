@@ -5,12 +5,15 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  CircleDot,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Star,
   Trash2,
   X,
 } from 'lucide-react';
+import { useViewport } from '../hooks/useViewport';
 import { useI18n } from '../i18n/I18nContext';
 import { formatMonetaryInput, formatRateInput } from '../local/historicoHelpers';
 import { normalizePreviewResponse } from '../local/normalizers';
@@ -34,6 +37,7 @@ import {
   toNullableNumber,
 } from '../utils/format';
 import { AccountCombobox } from './AccountCombobox';
+import { AdaptiveModal, ContextMenuButton, InfoIconButton } from './ui/AppleUI';
 
 export interface DraftAsientoInput {
   tipo?: AsientoTipo | string;
@@ -117,7 +121,8 @@ function resolveInitialFormMode(
 ): MovementDraftType {
   if (draftAsiento) {
     const tipo = String(draftAsiento.tipo || '').toUpperCase();
-    if (draftAsiento.lineas.length === 2) {
+    const lines = Array.isArray(draftAsiento.lineas) ? draftAsiento.lineas : [];
+    if (lines.length === 2) {
       if (tipo === 'INGRESO') return 'ingreso';
       if (tipo === 'GASTO') return 'gasto';
       if (tipo === 'TRASPASO') return 'traspaso';
@@ -126,7 +131,8 @@ function resolveInitialFormMode(
   }
   if (!editAsiento) return mode;
   const tipo = String(editAsiento.tipo || '').toUpperCase();
-  if (editAsiento.lineas.length !== 2) return 'asiento';
+  const lines = Array.isArray(editAsiento.lineas) ? editAsiento.lineas : [];
+  if (lines.length !== 2) return 'asiento';
   if (tipo === 'INGRESO') return 'ingreso';
   if (tipo === 'GASTO') return 'gasto';
   if (tipo === 'TRASPASO') return 'traspaso';
@@ -143,7 +149,10 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
   onSaved,
 }) => {
   const { t, lang } = useI18n();
+  const { isMobile } = useViewport();
   const isEditing = Boolean(editAsiento);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const initialSnapshotRef = useRef<string | null>(null);
   const effectiveMode = useMemo(
     () => resolveInitialFormMode(mode, editAsiento, draftAsiento),
     [mode, editAsiento, draftAsiento]
@@ -201,7 +210,8 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
 
   // Glosa 2 visibility: hidden by default, auto-shown when editing/duplicating an entry that has Glosa_2
   const [showGlosa2, setShowGlosa2] = useState<boolean>(() => {
-    const lines = editAsiento?.lineas || draftAsiento?.lineas;
+    const rawLines = editAsiento?.lineas || draftAsiento?.lineas;
+    const lines = Array.isArray(rawLines) ? rawLines : null;
     if (!lines) return Boolean(draftAsiento?.glosa2 && draftAsiento.glosa2.trim());
     return lines.some((l) => Boolean(l.Glosa_2 && l.Glosa_2.trim()));
   });
@@ -236,14 +246,15 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
         setTcText(formatRateInput(source.tc));
       }
     }
+    const sourceLines = Array.isArray(source.lineas) ? source.lineas : [];
     const hasG2 =
-      source.lineas.some((l) => Boolean(l.Glosa_2 && l.Glosa_2.trim())) ||
+      sourceLines.some((l) => Boolean(l.Glosa_2 && l.Glosa_2.trim())) ||
       Boolean(source.glosa2 && source.glosa2.trim());
     setShowGlosa2(hasG2);
 
-    if (effectiveMode !== 'asiento' && source.lineas.length === 2) {
-      const debeLine = source.lineas.find((l) => l.debeBs > 0 || l.Debe_Original > 0);
-      const haberLine = source.lineas.find((l) => l.haberBs > 0 || l.Haber_Original > 0);
+    if (effectiveMode !== 'asiento' && sourceLines.length === 2) {
+      const debeLine = sourceLines.find((l) => l.debeBs > 0 || l.Debe_Original > 0);
+      const haberLine = sourceLines.find((l) => l.haberBs > 0 || l.Haber_Original > 0);
       if (debeLine && haberLine) {
         if (effectiveMode === 'ingreso') {
           setCounterAccountId(debeLine.ID_Cuenta);
@@ -264,14 +275,14 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
         setGlosa1(debeLine.Glosa_1 || haberLine.Glosa_1 || source.glosa1 || '');
         setGlosa2(debeLine.Glosa_2 || haberLine.Glosa_2 || source.glosa2 || '');
       }
-    } else if (source.lineas.length > 0) {
+    } else if (sourceLines.length > 0) {
       const effectiveRate =
         draftAsiento?.useCurrentDateAndTc && !editAsiento
           ? defaultTc && defaultTc > 0
             ? defaultTc
             : source.tc ?? null
           : source.tc ?? defaultTc ?? null;
-      const hydrated: ManualRowState[] = source.lineas.map((l) => {
+      const hydrated: ManualRowState[] = sourceLines.map((l) => {
         const isDebe = l.Debe_Original > 0 || l.debeBs > 0 || l.debeUsd > 0;
         const mon: CurrencyCode = l.Moneda_Original === 'USD' ? 'USD' : 'Bs';
         const origVal = isDebe
@@ -301,10 +312,10 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
       });
       while (hydrated.length < 2) {
         const extra = makeEmptyManualRow();
-        if (draftAsiento && source.lineas[0]) {
-          extra.glosa1 = source.lineas[0].Glosa_1 || draftAsiento.glosa1 || '';
-          extra.glosa2 = source.lineas[0].Glosa_2 || draftAsiento.glosa2 || '';
-          extra.monedaOriginal = source.lineas[0].Moneda_Original === 'USD' ? 'USD' : 'Bs';
+        if (draftAsiento && sourceLines[0]) {
+          extra.glosa1 = sourceLines[0].Glosa_1 || draftAsiento.glosa1 || '';
+          extra.glosa2 = sourceLines[0].Glosa_2 || draftAsiento.glosa2 || '';
+          extra.monedaOriginal = sourceLines[0].Moneda_Original === 'USD' ? 'USD' : 'Bs';
         }
         hydrated.push(extra);
       }
@@ -319,14 +330,97 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
     }
   }, [defaultTc, editAsiento, draftAsiento, tcText]);
 
-  // Escape to close modal
+  const formSnapshot = useMemo(() => {
+    if (effectiveMode !== 'asiento') {
+      return JSON.stringify({
+        fecha,
+        tcText,
+        primaryAccountId,
+        counterAccountId,
+        moneda,
+        importeText,
+        glosa1,
+        glosa2,
+      });
+    }
+    return JSON.stringify({
+      fecha,
+      tcText,
+      rows: manualRows.map((r) => ({
+        accountId: r.accountId,
+        glosa1: r.glosa1,
+        glosa2: r.glosa2,
+        debeBsText: r.debeBsText,
+        haberBsText: r.haberBsText,
+        debeUsdText: r.debeUsdText,
+        haberUsdText: r.haberUsdText,
+      })),
+    });
+  }, [
+    effectiveMode,
+    fecha,
+    tcText,
+    primaryAccountId,
+    counterAccountId,
+    moneda,
+    importeText,
+    glosa1,
+    glosa2,
+    manualRows,
+  ]);
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    initialSnapshotRef.current = null;
+  }, [editAsiento, draftAsiento, effectiveMode]);
+
+  useEffect(() => {
+    if ((editAsiento || draftAsiento) && initialSnapshotRef.current === null) {
+      // Wait one tick after hydration state settles so edit/draft forms start clean
+      const id = window.setTimeout(() => {
+        initialSnapshotRef.current = formSnapshot;
+      }, 60);
+      return () => window.clearTimeout(id);
+    }
+    return undefined;
+  }, [editAsiento, draftAsiento, formSnapshot]);
+
+  const isDirty = useMemo(() => {
+    if (!editAsiento && !draftAsiento) {
+      if (effectiveMode !== 'asiento') {
+        return Boolean(
+          primaryAccountId ||
+            counterAccountId ||
+            importeText.trim() ||
+            glosa1.trim() ||
+            glosa2.trim()
+        );
+      }
+      return manualRows.some((r) =>
+        Boolean(
+          r.accountId ||
+            r.glosa1.trim() ||
+            r.glosa2.trim() ||
+            r.debeBsText.trim() ||
+            r.haberBsText.trim() ||
+            r.debeUsdText.trim() ||
+            r.haberUsdText.trim()
+        )
+      );
+    }
+    if (initialSnapshotRef.current === null) return false;
+    return formSnapshot !== initialSnapshotRef.current;
+  }, [
+    editAsiento,
+    draftAsiento,
+    effectiveMode,
+    primaryAccountId,
+    counterAccountId,
+    importeText,
+    glosa1,
+    glosa2,
+    manualRows,
+    formSnapshot,
+  ]);
 
   const tcNum = useMemo(() => {
     const n = toNullableNumber(tcText);
@@ -897,50 +991,272 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
           haberUsd: r.haberUsd,
         }));
 
+  const modeAccent =
+    effectiveMode === 'ingreso'
+      ? {
+          badge: 'bg-[#E5F5ED] text-[#006B52] border-[#009B70]/25',
+          activeBtn: 'bg-[#009B70] text-white',
+          primaryBtn: 'bg-[#009B70] hover:bg-[#006B52]',
+          link: 'text-[#006B52] hover:text-[#009B70]',
+          focus: 'focus:border-[#009B70] focus:ring-2 focus:ring-[#009B70]/15',
+          eqText: 'text-[#006B52]',
+        }
+      : effectiveMode === 'gasto'
+        ? {
+            badge: 'bg-[#DC4545]/10 text-[#B83232] border-[#DC4545]/25',
+            activeBtn: 'bg-[#DC4545] text-white',
+            primaryBtn: 'bg-[#DC4545] hover:bg-[#B83232]',
+            link: 'text-[#B83232] hover:text-[#DC4545]',
+            focus: 'focus:border-[#DC4545] focus:ring-2 focus:ring-[#DC4545]/15',
+            eqText: 'text-[#B83232]',
+          }
+        : effectiveMode === 'traspaso'
+          ? {
+              badge: 'bg-[#2476D2]/10 text-[#1B5EA8] border-[#2476D2]/25',
+              activeBtn: 'bg-[#2476D2] text-white',
+              primaryBtn: 'bg-[#2476D2] hover:bg-[#1B5EA8]',
+              link: 'text-[#1B5EA8] hover:text-[#2476D2]',
+              focus: 'focus:border-[#2476D2] focus:ring-2 focus:ring-[#2476D2]/15',
+              eqText: 'text-[#1B5EA8]',
+            }
+          : {
+              badge: 'bg-[#EEEDF7] text-[#4E4C8A] border-[#6462A6]/25',
+              activeBtn: 'bg-[#6462A6] text-white',
+              primaryBtn: 'bg-[#6462A6] hover:bg-[#4E4C8A]',
+              link: 'text-[#4E4C8A] hover:text-[#6462A6]',
+              focus: 'focus:border-[#6462A6] focus:ring-2 focus:ring-[#6462A6]/15',
+              eqText: 'text-[#4E4C8A]',
+            };
+
+  // Three clear states for manual entry balance indicator (preserving exact 0.01 Bs tolerance)
+  const manualBalanceState: 'balanced' | 'unbalanced' | 'incomplete' = useMemo(() => {
+    if (localPreviewSummary.isBalancedBs) return 'balanced';
+    if (
+      localPreviewSummary.rows.length >= 2 &&
+      (localPreviewSummary.totalDebeBs > 0 || localPreviewSummary.totalHaberBs > 0) &&
+      Math.abs(localPreviewSummary.diffBs) > 0.01
+    ) {
+      return 'unbalanced';
+    }
+    return 'incomplete';
+  }, [localPreviewSummary]);
+
+  const handleRequestClose = useCallback(() => {
+    if (saving) return;
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    onClose();
+  }, [saving, isDirty, onClose]);
+
+  const handleRunVerify = useCallback(async () => {
+    setError(null);
+    const err = validateClientSide();
+    if (err) {
+      setError(err);
+      return;
+    }
+    const r = await runServerPreview();
+    if (!r.ok) setError(r.error || t.common.errorTitle);
+    else setShowAccountingPreview(true);
+  }, [runServerPreview, t.common.errorTitle, validateClientSide]);
+
+  const handleOpenSaveTemplate = useCallback(() => {
+    setError(null);
+    setTplSuccessMsg(null);
+    const err = validateClientSide();
+    if (err) {
+      setError(err);
+      return;
+    }
+    if (!tplNombre.trim()) {
+      const defaultName =
+        glosa1.trim() ||
+        manualRows.find((r) => r.glosa1.trim())?.glosa1.trim() ||
+        '';
+      setTplNombre(defaultName);
+    }
+    setSaveTplOpen((prev) => !prev);
+  }, [glosa1, manualRows, tplNombre, validateClientSide]);
+
+  const primarySubmitLabel = saving
+    ? t.forms.guardando
+    : previewLoading
+      ? t.forms.verificando
+      : hasPendingWarnings
+        ? t.forms.confirmarConAdvertencias
+        : isEditing
+          ? t.forms.actualizar
+          : t.forms.guardar;
+
+  const mobileSecondaryMenu = (
+    <ContextMenuButton
+      ariaLabel={t.forms.masAcciones}
+      title={t.forms.masAcciones}
+      cancelLabel={t.forms.cancelar}
+      triggerIcon={<MoreHorizontal className="h-4 w-4" />}
+      triggerClassName="inline-flex items-center justify-center h-8 w-8 rounded-full bg-slate-100/90 text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 transition-colors cursor-pointer shrink-0"
+      items={[
+        {
+          id: 'verify',
+          label: previewLoading ? t.forms.verificando : t.forms.verificarPreview,
+          icon: RefreshCw,
+          disabled: previewLoading || saving || builtLines.length < 2,
+          onClick: () => void handleRunVerify(),
+        },
+        {
+          id: 'template',
+          label: t.forms.guardarComoPlantilla,
+          icon: BookmarkPlus,
+          disabled: saving || tplSaving || builtLines.length < 2,
+          onClick: handleOpenSaveTemplate,
+        },
+      ]}
+    />
+  );
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="movement-form-title"
-    >
-      <div
-        className={`w-full bg-white border border-slate-200 shadow-xl flex flex-col max-h-[94vh] rounded-t-2xl sm:rounded-2xl overflow-hidden ${
-          effectiveMode === 'asiento' ? 'sm:max-w-5xl' : 'sm:max-w-xl'
-        }`}
-      >
-        {/* Header */}
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0 bg-white">
-          <div className="min-w-0">
-            <h2
-              id="movement-form-title"
-              className="text-sm sm:text-base font-bold tracking-tight text-slate-900 truncate"
-            >
-              {modalTitle}
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t.pwa.close}
-            className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer shrink-0"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3.5">
-            {!isEditing && draftAsiento?.draftHint && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs text-emerald-900">
-                {draftAsiento.draftHint}
-              </div>
+    <>
+    <AdaptiveModal
+      open
+      onClose={handleRequestClose}
+      disableClose={saving || confirmDiscardOpen}
+      maxWidthClass={effectiveMode === 'asiento' ? 'sm:max-w-5xl' : 'sm:max-w-xl'}
+      title={modalTitle}
+      headerRight={
+        isMobile ? (
+          <div className="flex items-center gap-1.5">
+            {isEditing && effectiveMode !== 'asiento' && (
+              <span
+                className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${modeAccent.badge}`}
+              >
+                {backendTipo}
+              </span>
             )}
+            {mobileSecondaryMenu}
+          </div>
+        ) : effectiveMode !== 'asiento' ? (
+          <span
+            className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide ${modeAccent.badge}`}
+          >
+            {backendTipo}
+          </span>
+        ) : undefined
+      }
+      footerClassName={
+        isMobile
+          ? 'px-3.5 py-2.5 border-t border-slate-200/80 bg-[#F7FAF8] shrink-0'
+          : undefined
+      }
+      footer={
+        isMobile ? (
+          <button
+            type="submit"
+            form="ck-movement-form"
+            disabled={saving || previewLoading}
+            className={`w-full rounded-xl px-4 min-h-[44px] text-[14px] font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 ${
+              hasPendingWarnings
+                ? 'bg-[#E89B19] hover:bg-[#C67F0C]'
+                : modeAccent.primaryBtn
+            }`}
+          >
+            {primarySubmitLabel}
+          </button>
+        ) : (
+          <div className="w-full flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={previewLoading || saving || builtLines.length < 2}
+                onClick={() => void handleRunVerify()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${previewLoading ? 'animate-spin' : ''}`} />
+                <span>{previewLoading ? t.forms.verificando : t.forms.verificarPreview}</span>
+              </button>
 
-            {/* Shared row: Fecha + TC */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+              <button
+                type="button"
+                disabled={saving || tplSaving || builtLines.length < 2}
+                onClick={handleOpenSaveTemplate}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 min-h-[38px] text-xs font-medium text-slate-700 hover:border-[#6462A6]/50 hover:text-[#4E4C8A] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5 text-[#6462A6]" />
+                <span>{t.forms.guardarComoPlantilla}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 ml-auto">
+              <button
+                type="button"
+                onClick={handleRequestClose}
+                disabled={saving}
+                className="rounded-xl border border-slate-200 bg-white px-3.5 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+              >
+                {t.forms.cancelar}
+              </button>
+              <button
+                type="submit"
+                form="ck-movement-form"
+                disabled={saving || previewLoading}
+                className={`rounded-xl px-4 min-h-[38px] text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                  hasPendingWarnings
+                    ? 'bg-[#E89B19] hover:bg-[#C67F0C]'
+                    : modeAccent.primaryBtn
+                }`}
+              >
+                {primarySubmitLabel}
+              </button>
+            </div>
+          </div>
+        )
+      }
+    >
+      <form id="ck-movement-form" onSubmit={handleSubmit} className="space-y-3.5">
+        {!isEditing && draftAsiento?.draftHint && (
+          <div className="rounded-xl border border-[#009B70]/25 bg-[#E5F5ED]/75 px-3.5 py-2 text-xs text-[#006B52]">
+            {draftAsiento.draftHint}
+          </div>
+        )}
+
+        {/* Top row: compact Fecha + TC on desktop; unified with manual toolbar when effectiveMode === 'asiento' */}
+        {effectiveMode !== 'asiento' ? (
+          <div className="grid grid-cols-2 gap-3 sm:flex sm:items-end sm:gap-3">
+            <div className="sm:w-[162px]">
+              <label htmlFor="mov-fecha" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                {t.forms.fecha}
+              </label>
+              <input
+                id="mov-fecha"
+                type="date"
+                required
+                value={fecha}
+                onChange={(e) => setFecha(e.target.value)}
+                className={`w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs tabular-nums text-slate-900 focus:outline-none ${modeAccent.focus}`}
+              />
+            </div>
+
+            <div className="sm:w-[112px]">
+              <label htmlFor="mov-tc" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                {t.forms.tc}
+              </label>
+              <input
+                id="mov-tc"
+                type="text"
+                inputMode="decimal"
+                required
+                value={tcText}
+                onChange={(e) => setTcText(e.target.value)}
+                placeholder="6,96"
+                className={`w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs font-semibold tabular-nums text-right text-slate-900 focus:outline-none ${modeAccent.focus}`}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-2.5 md:gap-3">
+            <div className="grid grid-cols-2 gap-3 md:flex md:items-end md:gap-3">
+              <div className="md:w-[162px]">
                 <label htmlFor="mov-fecha" className="block text-[11px] font-semibold text-slate-600 mb-1">
                   {t.forms.fecha}
                 </label>
@@ -950,11 +1266,11 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                   required
                   value={fecha}
                   onChange={(e) => setFecha(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-mono text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  className={`w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs tabular-nums text-slate-900 focus:outline-none ${modeAccent.focus}`}
                 />
               </div>
 
-              <div>
+              <div className="md:w-[112px]">
                 <label htmlFor="mov-tc" className="block text-[11px] font-semibold text-slate-600 mb-1">
                   {t.forms.tc}
                 </label>
@@ -966,293 +1282,298 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                   value={tcText}
                   onChange={(e) => setTcText(e.target.value)}
                   placeholder="6,96"
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-mono tabular-nums text-right text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  className={`w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 min-h-[40px] sm:min-h-[38px] text-xs font-semibold tabular-nums text-right text-slate-900 focus:outline-none ${modeAccent.focus}`}
                 />
               </div>
             </div>
 
-            {/* SIMPLE FORMS: Ingreso / Gasto / Traspaso */}
-            {effectiveMode !== 'asiento' ? (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="mov-primary-acc" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {effectiveMode === 'ingreso'
-                        ? t.forms.itemIngreso
-                        : effectiveMode === 'gasto'
-                          ? t.forms.itemGasto
-                          : t.forms.cuentaOrigen}
-                    </label>
-                    <AccountCombobox
-                      id="mov-primary-acc"
-                      accounts={
-                        effectiveMode === 'ingreso'
-                          ? ingresoAccounts
-                          : effectiveMode === 'gasto'
-                            ? gastoAccounts
-                            : imputableAccounts
-                      }
-                      value={primaryAccountId}
-                      onChange={handleSelectPrimaryAccount}
-                      prioritizeDisponibilidad={effectiveMode === 'traspaso'}
-                    />
-                  </div>
+            <div className="flex items-center justify-between md:justify-end gap-2.5 md:pb-0.5">
+              <InfoIconButton
+                title={t.forms.importeOriginalInfoTitle}
+                description={t.forms.importeOriginalHint}
+                className="ml-0 h-7 w-7 text-slate-400 hover:text-[#4E4C8A] hover:bg-[#EEEDF7]"
+              />
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowGlosa2((v) => !v)}
+                  className="text-xs font-semibold text-[#4E4C8A] hover:text-[#6462A6] px-1.5 py-1 rounded-lg hover:bg-[#EEEDF7]/70 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {showGlosa2 ? t.forms.ocultarGlosa2 : t.forms.anadirGlosa}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManualRows((prev) => [...prev, makeEmptyManualRow()])}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#6462A6]/30 bg-[#EEEDF7]/75 px-3 min-h-[36px] text-xs font-semibold text-[#4E4C8A] hover:bg-[#EEEDF7] hover:border-[#6462A6]/60 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t.forms.agregarLinea.replace(/^\+\s*/, '')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
-                  <div>
-                    <label htmlFor="mov-counter-acc" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {effectiveMode === 'ingreso'
-                        ? t.forms.recibidoEn
-                        : effectiveMode === 'gasto'
-                          ? t.forms.pagadoDesde
-                          : t.forms.cuentaDestino}
-                    </label>
-                    <AccountCombobox
-                      id="mov-counter-acc"
-                      accounts={
-                        effectiveMode === 'traspaso'
-                          ? imputableAccounts
-                          : disponibilidadAccounts
-                      }
-                      value={counterAccountId}
-                      onChange={handleSelectCounterAccount}
-                      prioritizeDisponibilidad
-                    />
-                  </div>
-                </div>
+        {/* SIMPLE FORMS: Ingreso / Gasto / Traspaso */}
+        {effectiveMode !== 'asiento' ? (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="mov-primary-acc" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {effectiveMode === 'ingreso'
+                    ? t.forms.itemIngreso
+                    : effectiveMode === 'gasto'
+                      ? t.forms.itemGasto
+                      : t.forms.cuentaOrigen}
+                </label>
+                <AccountCombobox
+                  id="mov-primary-acc"
+                  accounts={
+                    effectiveMode === 'ingreso'
+                      ? ingresoAccounts
+                      : effectiveMode === 'gasto'
+                        ? gastoAccounts
+                        : imputableAccounts
+                  }
+                  value={primaryAccountId}
+                  onChange={handleSelectPrimaryAccount}
+                  prioritizeDisponibilidad={effectiveMode === 'traspaso'}
+                />
+              </div>
 
-                {/* 10% Iglesia info on Ingreso when item is subject to 10% */}
-                {effectiveMode === 'ingreso' && primaryAccount?.sujetoIglesia && (
-                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium">{t.forms.iglesiaAplicable}</span>
-                    {iglesia10Bs !== null && iglesia10Usd !== null && (
-                      <span className="font-mono tabular-nums font-semibold text-emerald-800">
-                        {t.forms.iglesiaReferencia}: {formatAmount(iglesia10Bs, lang)} Bs · {formatAmount(iglesia10Usd, lang)} USD
-                      </span>
-                    )}
-                  </div>
-                )}
+              <div>
+                <label htmlFor="mov-counter-acc" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {effectiveMode === 'ingreso'
+                    ? t.forms.recibidoEn
+                    : effectiveMode === 'gasto'
+                      ? t.forms.pagadoDesde
+                      : t.forms.cuentaDestino}
+                </label>
+                <AccountCombobox
+                  id="mov-counter-acc"
+                  accounts={
+                    effectiveMode === 'traspaso'
+                      ? imputableAccounts
+                      : disponibilidadAccounts
+                  }
+                  value={counterAccountId}
+                  onChange={handleSelectCounterAccount}
+                  prioritizeDisponibilidad
+                />
+              </div>
+            </div>
 
-                {/* Cross-currency transfer explanation & exact amounts */}
-                {isCrossCurrencyTransfer && (
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 space-y-1">
-                    <p className="font-medium text-slate-800">{t.forms.traspasoMultimoneda}</p>
-                    {transferAmounts && (
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600">
-                        <span>
-                          {t.forms.origenEn}: <strong className="text-slate-900">{formatAmount(transferAmounts.origenOriginal, lang)} {origenCurrency}</strong>
-                        </span>
-                        <span>
-                          {t.forms.destinoEn}: <strong className="text-emerald-700">{formatAmount(transferAmounts.destinoOriginal, lang)} {destinoCurrency}</strong>
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Moneda + Importe + Equivalente */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                  <div className="sm:col-span-3">
-                    <span className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {t.forms.moneda}
-                    </span>
-                    <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-0.5 min-h-[38px]">
-                      {(['Bs', 'USD'] as CurrencyCode[]).map((cur) => (
-                        <button
-                          key={cur}
-                          type="button"
-                          onClick={() => setMoneda(cur)}
-                          className={`rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                            moneda === cur
-                              ? 'bg-emerald-600 text-white'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          {cur}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="sm:col-span-5">
-                    <label htmlFor="mov-importe" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {t.forms.importe} ({moneda})
-                    </label>
-                    <input
-                      id="mov-importe"
-                      type="text"
-                      inputMode="decimal"
-                      required
-                      value={importeText}
-                      onChange={(e) => setImporteText(e.target.value)}
-                      onBlur={() => {
-                        const val = toNullableNumber(importeText);
-                        if (val !== null) {
-                          setImporteText(formatMonetaryInput(val));
-                        }
-                      }}
-                      placeholder="0,00"
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-sm font-mono font-bold tabular-nums text-right text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-4">
-                    <span className="block text-[11px] font-semibold text-slate-500 mb-1">
-                      {t.forms.equivalente} ({moneda === 'Bs' ? 'USD' : 'Bs'})
-                    </span>
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 min-h-[38px] flex items-center justify-end font-mono text-xs sm:text-sm font-semibold tabular-nums text-emerald-700">
-                      {equivalentAmount !== null
-                        ? `${formatAmount(equivalentAmount, lang)} ${moneda === 'Bs' ? 'USD' : 'Bs'}`
-                        : `0,00 ${moneda === 'Bs' ? 'USD' : 'Bs'}`}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Glosa 1 + Optional Glosa 2 */}
-                <div className="space-y-2">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="mov-glosa1" className="text-[11px] font-semibold text-slate-600">
-                        {t.forms.glosa1}
-                      </label>
-                      {!showGlosa2 ? (
-                        <button
-                          type="button"
-                          onClick={() => setShowGlosa2(true)}
-                          className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
-                        >
-                          {t.forms.anadirGlosa}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowGlosa2(false);
-                            setGlosa2('');
-                          }}
-                          className="text-[11px] font-medium text-slate-500 hover:text-slate-700 cursor-pointer"
-                        >
-                          {t.forms.ocultarGlosa2}
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      id="mov-glosa1"
-                      type="text"
-                      value={glosa1}
-                      onChange={(e) => setGlosa1(e.target.value)}
-                      placeholder={t.forms.glosa1Placeholder}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-
-                  {showGlosa2 && (
-                    <div>
-                      <label htmlFor="mov-glosa2" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        {t.forms.glosa2}
-                      </label>
-                      <input
-                        id="mov-glosa2"
-                        type="text"
-                        value={glosa2}
-                        onChange={(e) => setGlosa2(e.target.value)}
-                        placeholder={t.forms.glosa2Placeholder}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 min-h-[38px] text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* Collapsible Ver asiento contable */}
-                <div className="rounded-xl border border-slate-200 overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setShowAccountingPreview((v) => !v)}
-                    className="w-full px-3 py-2 bg-slate-50/90 hover:bg-slate-100/70 flex items-center justify-between text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
-                  >
-                    <span>{t.forms.verAsiento}</span>
-                    <span className="flex items-center gap-1.5 text-[11px] font-normal text-slate-500">
-                      {previewLoading && <RefreshCw className="h-3 w-3 animate-spin text-emerald-600" />}
-                      {showAccountingPreview ? (
-                        <ChevronUp className="h-4 w-4 text-slate-400" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4 text-slate-400" />
-                      )}
-                    </span>
-                  </button>
-
-                  {showAccountingPreview && (
-                    <div className="border-t border-slate-200 overflow-x-auto">
-                      {previewRowsToDisplay.length === 0 ? (
-                        <p className="px-3 py-3 text-[11px] text-slate-500">
-                          {t.forms.errCuentas}
-                        </p>
-                      ) : (
-                        <table className="w-full border-collapse text-[11px]">
-                          <thead>
-                            <tr className="bg-slate-50/60 border-b border-slate-100 text-slate-500">
-                              <th className="py-1.5 px-2.5 text-left font-semibold">{t.forms.itemCol}</th>
-                              <th className="py-1.5 px-2 text-right font-semibold">{t.forms.debeBs}</th>
-                              <th className="py-1.5 px-2 text-right font-semibold">{t.forms.haberBs}</th>
-                              <th className="py-1.5 px-2 text-right font-semibold">{t.forms.debeUsd}</th>
-                              <th className="py-1.5 px-2 text-right font-semibold">{t.forms.haberUsd}</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {previewRowsToDisplay.map((r) => (
-                              <tr key={r.key}>
-                                <td className="py-1.5 px-2.5 text-slate-800 max-w-[200px] truncate">{r.cuenta}</td>
-                                <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-900">
-                                  {r.debeBs > 0 ? formatAmount(r.debeBs, lang) : ''}
-                                </td>
-                                <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-900">
-                                  {r.haberBs > 0 ? formatAmount(r.haberBs, lang) : ''}
-                                </td>
-                                <td className="py-1.5 px-2 text-right font-mono tabular-nums text-emerald-700">
-                                  {r.debeUsd > 0 ? formatAmount(r.debeUsd, lang) : ''}
-                                </td>
-                                <td className="py-1.5 px-2 text-right font-mono tabular-nums text-emerald-700">
-                                  {r.haberUsd > 0 ? formatAmount(r.haberUsd, lang) : ''}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </>
-            ) : (
-              /* MANUAL ASIENTO FORM: Excel-like table on desktop, compact lines on mobile */
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-500">
-                    {t.forms.importeOriginalHint}
+            {/* 10% Iglesia info on Ingreso when item is subject to 10% */}
+            {effectiveMode === 'ingreso' && primaryAccount?.sujetoIglesia && (
+              <div className="rounded-xl border border-[#E89B19]/30 bg-[#E89B19]/10 px-3 py-2 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-[#B26E06]">{t.forms.iglesiaAplicable}</span>
+                {iglesia10Bs !== null && iglesia10Usd !== null && (
+                  <span className="tabular-nums font-semibold text-amber-950">
+                    {t.forms.iglesiaReferencia}: {formatAmount(iglesia10Bs, lang)} Bs · {formatAmount(iglesia10Usd, lang)} USD
                   </span>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setShowGlosa2((v) => !v)}
-                      className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
-                    >
-                      {showGlosa2 ? t.forms.ocultarGlosa2 : t.forms.anadirGlosa}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setManualRows((prev) => [...prev, makeEmptyManualRow()])}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-500 hover:text-emerald-800 cursor-pointer"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>{t.forms.agregarLinea.replace(/^\+\s*/, '')}</span>
-                    </button>
-                  </div>
-                </div>
+                )}
+              </div>
+            )}
 
-                {/* Desktop Excel-style Table */}
-                <div className="hidden md:block rounded-xl border border-slate-200 overflow-x-auto">
+            {/* Cross-currency transfer explanation & exact amounts */}
+            {isCrossCurrencyTransfer && (
+              <div className="rounded-xl border border-[#2476D2]/25 bg-[#2476D2]/8 px-3 py-2 text-xs text-slate-800 space-y-1">
+                <p className="font-semibold text-[#1B5EA8]">{t.forms.traspasoMultimoneda}</p>
+                {transferAmounts && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] tabular-nums text-slate-700">
+                    <span>
+                      {t.forms.origenEn}: <strong className="text-slate-900">{formatAmount(transferAmounts.origenOriginal, lang)} {origenCurrency}</strong>
+                    </span>
+                    <span>
+                      {t.forms.destinoEn}: <strong className="text-[#1B5EA8]">{formatAmount(transferAmounts.destinoOriginal, lang)} {destinoCurrency}</strong>
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Moneda + Importe + Equivalente */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+              <div className="sm:col-span-3">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {t.forms.moneda}
+                </span>
+                <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-[#F3F6F5] p-0.5 min-h-[40px] sm:min-h-[38px]">
+                  {(['Bs', 'USD'] as CurrencyCode[]).map((cur) => (
+                    <button
+                      key={cur}
+                      type="button"
+                      onClick={() => setMoneda(cur)}
+                      className={`rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        moneda === cur
+                          ? modeAccent.activeBtn
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {cur}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="sm:col-span-5">
+                <label htmlFor="mov-importe" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {t.forms.importe} ({moneda})
+                </label>
+                <input
+                  id="mov-importe"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={importeText}
+                  onChange={(e) => setImporteText(e.target.value)}
+                  onBlur={() => {
+                    const val = toNullableNumber(importeText);
+                    if (val !== null) {
+                      setImporteText(formatMonetaryInput(val));
+                    }
+                  }}
+                  placeholder="0,00"
+                  className={`w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[38px] text-sm font-bold tabular-nums text-right text-slate-900 focus:outline-none ${modeAccent.focus}`}
+                />
+              </div>
+
+              <div className="sm:col-span-4">
+                <span className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  {t.forms.equivalente} ({moneda === 'Bs' ? 'USD' : 'Bs'})
+                </span>
+                <div className={`rounded-xl border border-slate-200 bg-[#F7FAF8] px-3 py-2 min-h-[40px] sm:min-h-[38px] flex items-center justify-end text-xs sm:text-sm font-semibold tabular-nums ${modeAccent.eqText}`}>
+                  {equivalentAmount !== null
+                    ? `${formatAmount(equivalentAmount, lang)} ${moneda === 'Bs' ? 'USD' : 'Bs'}`
+                    : `0,00 ${moneda === 'Bs' ? 'USD' : 'Bs'}`}
+                </div>
+              </div>
+            </div>
+
+            {/* Glosa 1 + Optional Glosa 2 */}
+            <div className="space-y-2">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="mov-glosa1" className="text-[11px] font-semibold text-slate-600">
+                    {t.forms.glosa1}
+                  </label>
+                  {!showGlosa2 ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowGlosa2(true)}
+                      className={`text-[11px] font-semibold cursor-pointer ${modeAccent.link}`}
+                    >
+                      {t.forms.anadirGlosa}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGlosa2(false);
+                        setGlosa2('');
+                      }}
+                      className="text-[11px] font-medium text-slate-500 hover:text-slate-700 cursor-pointer"
+                    >
+                      {t.forms.ocultarGlosa2}
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="mov-glosa1"
+                  type="text"
+                  value={glosa1}
+                  onChange={(e) => setGlosa1(e.target.value)}
+                  placeholder={t.forms.glosa1Placeholder}
+                  className={`w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[38px] text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none ${modeAccent.focus}`}
+                />
+              </div>
+
+              {showGlosa2 && (
+                <div>
+                  <label htmlFor="mov-glosa2" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    {t.forms.glosa2}
+                  </label>
+                  <input
+                    id="mov-glosa2"
+                    type="text"
+                    value={glosa2}
+                    onChange={(e) => setGlosa2(e.target.value)}
+                    placeholder={t.forms.glosa2Placeholder}
+                    className={`w-full rounded-xl border border-slate-200 bg-white px-3 py-2 min-h-[40px] sm:min-h-[38px] text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none ${modeAccent.focus}`}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Collapsible Ver asiento contable */}
+            <div className="rounded-xl border border-slate-200/90 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowAccountingPreview((v) => !v)}
+                className="w-full px-3 min-h-[38px] bg-[#F7FAF8] hover:bg-[#EFF4F2] flex items-center justify-between text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
+              >
+                <span>{t.forms.verAsiento}</span>
+                <span className="flex items-center gap-1.5 text-[11px] font-normal text-slate-500">
+                  {previewLoading && <RefreshCw className="h-3 w-3 animate-spin text-[#009B70]" />}
+                  {showAccountingPreview ? (
+                    <ChevronUp className="h-4 w-4 text-slate-400" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-slate-400" />
+                  )}
+                </span>
+              </button>
+
+              {showAccountingPreview && (
+                <div className="border-t border-slate-200/80 overflow-x-auto">
+                  {previewRowsToDisplay.length === 0 ? (
+                    <p className="px-3 py-3 text-[11px] text-slate-500">
+                      {t.forms.errCuentas}
+                    </p>
+                  ) : (
+                    <table className="w-full border-collapse text-[11.5px]">
+                      <thead>
+                        <tr className="bg-[#EFF4F2] border-b border-slate-200/80 text-slate-600">
+                          <th className="py-1.5 px-2.5 text-left font-semibold">{t.forms.itemCol}</th>
+                          <th className="py-1.5 px-2 text-right font-semibold">{t.forms.debeBs}</th>
+                          <th className="py-1.5 px-2 text-right font-semibold text-[#1E5CA8]">{t.forms.haberBs}</th>
+                          <th className="py-1.5 px-2 text-right font-semibold">{t.forms.debeUsd}</th>
+                          <th className="py-1.5 px-2 text-right font-semibold text-[#1E5CA8]">{t.forms.haberUsd}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {previewRowsToDisplay.map((r) => (
+                          <tr key={r.key}>
+                            <td className="py-1.5 px-2.5 text-slate-800 max-w-[200px] truncate">{r.cuenta}</td>
+                            <td className="py-1.5 px-2 text-right tabular-nums text-slate-900">
+                              {r.debeBs > 0 ? formatAmount(r.debeBs, lang) : ''}
+                            </td>
+                            <td className="py-1.5 px-2 text-right tabular-nums text-[#1E5CA8]">
+                              {r.haberBs > 0 ? formatAmount(r.haberBs, lang) : ''}
+                            </td>
+                            <td className="py-1.5 px-2 text-right tabular-nums text-slate-700">
+                              {r.debeUsd > 0 ? formatAmount(r.debeUsd, lang) : ''}
+                            </td>
+                            <td className="py-1.5 px-2 text-right tabular-nums text-[#1E5CA8]/90">
+                              {r.haberUsd > 0 ? formatAmount(r.haberUsd, lang) : ''}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          /* MANUAL ASIENTO FORM: Excel-like table on desktop, compact lines on mobile */
+          <div className="space-y-3">
+                {/* Desktop Excel-style Table with dynamic viewport-aware height & sticky header/totals */}
+                <div className="hidden md:block rounded-xl border border-slate-200/90 overflow-hidden">
+                  <div className="ck-table-scroll overflow-auto ledger-scroll max-h-[min(56dvh,calc(100dvh-280px))]">
                   <table className="w-full border-collapse text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                      <tr className="border-b border-slate-200 bg-[#EFF4F2] text-[11px] font-semibold text-slate-600">
                         <th className="py-2 px-2 text-left border-r border-slate-200/70 min-w-[210px]">
                           {t.forms.itemCol}
                         </th>
@@ -1267,13 +1588,13 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                         <th className="py-2 px-2 text-right border-r border-slate-200/70 w-24">
                           {t.forms.debeBs}
                         </th>
-                        <th className="py-2 px-2 text-right border-r border-slate-200/70 w-24">
+                        <th className="py-2 px-2 text-right border-r border-slate-200/70 w-24 text-[#1E5CA8]">
                           {t.forms.haberBs}
                         </th>
                         <th className="py-2 px-2 text-right border-r border-slate-200/70 w-24">
                           {t.forms.debeUsd}
                         </th>
-                        <th className="py-2 px-2 text-right border-r border-slate-200/70 w-24">
+                        <th className="py-2 px-2 text-right border-r border-slate-200/70 w-24 text-[#1E5CA8]">
                           {t.forms.haberUsd}
                         </th>
                         <th className="py-2 px-1 w-8" />
@@ -1353,7 +1674,7 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                                   }
                                 }}
                                 placeholder="0,00"
-                                className={`w-full rounded border border-transparent hover:border-slate-200 focus:border-emerald-600 focus:bg-white bg-transparent px-1.5 py-1.5 text-xs font-mono tabular-nums text-right focus:outline-none ${
+                                className={`w-full rounded border border-transparent hover:border-slate-200 focus:border-emerald-600 focus:bg-white bg-transparent px-1.5 py-1.5 text-xs tabular-nums text-right focus:outline-none ${
                                   origBs && row.lado === 'debe'
                                     ? 'font-bold text-slate-950'
                                     : 'font-normal text-slate-500'
@@ -1374,7 +1695,7 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                                   }
                                 }}
                                 placeholder="0,00"
-                                className={`w-full rounded border border-transparent hover:border-slate-200 focus:border-emerald-600 focus:bg-white bg-transparent px-1.5 py-1.5 text-xs font-mono tabular-nums text-right focus:outline-none ${
+                                className={`w-full rounded border border-transparent hover:border-slate-200 focus:border-emerald-600 focus:bg-white bg-transparent px-1.5 py-1.5 text-xs tabular-nums text-right focus:outline-none ${
                                   origBs && row.lado === 'haber'
                                     ? 'font-bold text-slate-950'
                                     : 'font-normal text-slate-500'
@@ -1395,9 +1716,9 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                                   }
                                 }}
                                 placeholder="0,00"
-                                className={`w-full rounded border border-transparent hover:border-slate-200 focus:border-emerald-600 focus:bg-white bg-transparent px-1.5 py-1.5 text-xs font-mono tabular-nums text-right focus:outline-none ${
+                                className={`w-full rounded border border-transparent hover:border-slate-200 focus:border-emerald-600 focus:bg-white bg-transparent px-1.5 py-1.5 text-xs tabular-nums text-right focus:outline-none ${
                                   origUsd && row.lado === 'debe'
-                                    ? 'font-bold text-emerald-800'
+                                    ? 'font-bold text-[#006B52]'
                                     : 'font-normal text-slate-500'
                                 }`}
                               />
@@ -1416,9 +1737,9 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                                   }
                                 }}
                                 placeholder="0,00"
-                                className={`w-full rounded border border-transparent hover:border-slate-200 focus:border-emerald-600 focus:bg-white bg-transparent px-1.5 py-1.5 text-xs font-mono tabular-nums text-right focus:outline-none ${
+                                className={`w-full rounded border border-transparent hover:border-slate-200 focus:border-emerald-600 focus:bg-white bg-transparent px-1.5 py-1.5 text-xs tabular-nums text-right focus:outline-none ${
                                   origUsd && row.lado === 'haber'
-                                    ? 'font-bold text-emerald-800'
+                                    ? 'font-bold text-[#006B52]'
                                     : 'font-normal text-slate-500'
                                 }`}
                               />
@@ -1444,26 +1765,27 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                       })}
                     </tbody>
                     <tfoot>
-                      <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-slate-900">
+                      <tr className="border-t-2 border-slate-200 bg-[#EFF4F2] font-semibold text-slate-900">
                         <td colSpan={showGlosa2 ? 3 : 2} className="py-2 px-2.5 text-left text-[11px]">
                           {t.forms.totales}
                         </td>
-                        <td className="py-2 px-2 text-right font-mono tabular-nums">
+                        <td className="py-2 px-2 text-right tabular-nums">
                           {formatAmount(localPreviewSummary.totalDebeBs, lang)}
                         </td>
-                        <td className="py-2 px-2 text-right font-mono tabular-nums">
+                        <td className="py-2 px-2 text-right tabular-nums text-[#1E5CA8]">
                           {formatAmount(localPreviewSummary.totalHaberBs, lang)}
                         </td>
-                        <td className="py-2 px-2 text-right font-mono tabular-nums text-emerald-800">
+                        <td className="py-2 px-2 text-right tabular-nums text-slate-700">
                           {formatAmount(localPreviewSummary.totalDebeUsd, lang)}
                         </td>
-                        <td className="py-2 px-2 text-right font-mono tabular-nums text-emerald-800">
+                        <td className="py-2 px-2 text-right tabular-nums text-[#1E5CA8]">
                           {formatAmount(localPreviewSummary.totalHaberUsd, lang)}
                         </td>
                         <td />
                       </tr>
                     </tfoot>
                   </table>
+                  </div>
                 </div>
 
                 {/* Mobile Compact Individual Lines */}
@@ -1539,7 +1861,7 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                               value={row.debeBsText}
                               onChange={(e) => updateManualAmount(row.uid, 'debeBs', e.target.value)}
                               placeholder="0,00"
-                              className={`w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-mono tabular-nums text-right focus:border-emerald-600 focus:outline-none ${
+                              className={`w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs tabular-nums text-right focus:border-emerald-600 focus:outline-none ${
                                 origBs && row.lado === 'debe' ? 'font-bold text-slate-950' : 'text-slate-500'
                               }`}
                             />
@@ -1554,7 +1876,7 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                               value={row.haberBsText}
                               onChange={(e) => updateManualAmount(row.uid, 'haberBs', e.target.value)}
                               placeholder="0,00"
-                              className={`w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-mono tabular-nums text-right focus:border-emerald-600 focus:outline-none ${
+                              className={`w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs tabular-nums text-right focus:border-emerald-600 focus:outline-none ${
                                 origBs && row.lado === 'haber' ? 'font-bold text-slate-950' : 'text-slate-500'
                               }`}
                             />
@@ -1569,8 +1891,8 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                               value={row.debeUsdText}
                               onChange={(e) => updateManualAmount(row.uid, 'debeUsd', e.target.value)}
                               placeholder="0,00"
-                              className={`w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-mono tabular-nums text-right focus:border-emerald-600 focus:outline-none ${
-                                origUsd && row.lado === 'debe' ? 'font-bold text-emerald-800' : 'text-slate-500'
+                              className={`w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs tabular-nums text-right focus:border-emerald-600 focus:outline-none ${
+                                origUsd && row.lado === 'debe' ? 'font-bold text-[#006B52]' : 'text-slate-500'
                               }`}
                             />
                           </div>
@@ -1584,8 +1906,8 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                               value={row.haberUsdText}
                               onChange={(e) => updateManualAmount(row.uid, 'haberUsd', e.target.value)}
                               placeholder="0,00"
-                              className={`w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-mono tabular-nums text-right focus:border-emerald-600 focus:outline-none ${
-                                origUsd && row.lado === 'haber' ? 'font-bold text-emerald-800' : 'text-slate-500'
+                              className={`w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs tabular-nums text-right focus:border-emerald-600 focus:outline-none ${
+                                origUsd && row.lado === 'haber' ? 'font-bold text-[#006B52]' : 'text-slate-500'
                               }`}
                             />
                           </div>
@@ -1595,7 +1917,7 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                   })}
 
                   {/* Mobile Totals Summary */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-mono tabular-nums grid grid-cols-2 gap-1.5">
+                  <div className="rounded-xl border border-slate-200 bg-[#F7FAF8] px-3 py-2 text-[11.5px] tabular-nums grid grid-cols-2 gap-1.5">
                     <div className="flex justify-between">
                       <span className="text-slate-500">{t.forms.debeBs}:</span>
                       <span className="font-semibold text-slate-900">{formatAmount(localPreviewSummary.totalDebeBs, lang)}</span>
@@ -1606,43 +1928,51 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-500">{t.forms.debeUsd}:</span>
-                      <span className="font-semibold text-emerald-800">{formatAmount(localPreviewSummary.totalDebeUsd, lang)}</span>
+                      <span className="font-semibold text-[#006B52]">{formatAmount(localPreviewSummary.totalDebeUsd, lang)}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-500">{t.forms.haberUsd}:</span>
-                      <span className="font-semibold text-emerald-800">{formatAmount(localPreviewSummary.totalHaberUsd, lang)}</span>
+                      <span className="font-semibold text-[#006B52]">{formatAmount(localPreviewSummary.totalHaberUsd, lang)}</span>
                     </div>
                   </div>
                 </div>
 
-                {/* Balance status bar */}
+                {/* Balance status bar (3 states: incomplete / unbalanced / balanced) */}
                 <div
-                  className={`rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
-                    localPreviewSummary.isBalancedBs
-                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                      : 'border-amber-200 bg-amber-50/70 text-amber-900'
+                  data-ck-balance-state={manualBalanceState}
+                  className={`rounded-xl border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                    manualBalanceState === 'balanced'
+                      ? 'border-[#009B70]/25 bg-[#E5F5ED]/75 text-[#006B52]'
+                      : manualBalanceState === 'unbalanced'
+                        ? 'border-[#E89B19]/40 bg-[#E89B19]/10 text-amber-950'
+                        : 'border-slate-200/90 bg-slate-50/90 text-slate-600'
                   }`}
                 >
                   <div className="flex items-center gap-1.5 font-medium">
-                    {localPreviewSummary.isBalancedBs ? (
+                    {manualBalanceState === 'balanced' ? (
                       <>
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                        <span>{t.forms.equilibradoBs}</span>
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[#009B70] shrink-0" />
+                        <span>{t.forms.asientoCuadrado}</span>
                       </>
-                    ) : (
+                    ) : manualBalanceState === 'unbalanced' ? (
                       <>
-                        <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                        <AlertTriangle className="h-3.5 w-3.5 text-[#E89B19] shrink-0" />
                         <span>
                           {t.forms.desequilibradoBs}:{' '}
-                          <strong className="font-mono tabular-nums">
+                          <strong className="tabular-nums">
                             {formatAmount(Math.abs(localPreviewSummary.diffBs), lang)} Bs
                           </strong>
                         </span>
                       </>
+                    ) : (
+                      <>
+                        <CircleDot className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                        <span>{t.forms.pendienteCompletar}</span>
+                      </>
                     )}
                   </div>
-                  {Math.abs(localPreviewSummary.diffUsd) > 0.005 && (
-                    <span className="text-[11px] font-mono tabular-nums text-slate-600">
+                  {manualBalanceState !== 'incomplete' && Math.abs(localPreviewSummary.diffUsd) > 0.005 && (
+                    <span className="text-[11px] tabular-nums text-slate-600">
                       {t.forms.diferenciaUsdInfo}: {formatAmount(Math.abs(localPreviewSummary.diffUsd), lang)} USD
                     </span>
                   )}
@@ -1654,10 +1984,10 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
             {previewData && previewData.advertencias.length > 0 && (
               <div
                 role="status"
-                className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 space-y-1"
+                className="rounded-xl border border-[#E89B19]/40 bg-[#E89B19]/10 px-3.5 py-2.5 text-xs text-amber-950 space-y-1"
               >
-                <div className="flex items-center gap-1.5 font-semibold text-amber-900">
-                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                <div className="flex items-center gap-1.5 font-semibold text-amber-950">
+                  <AlertTriangle className="h-4 w-4 text-[#E89B19] shrink-0" />
                   <span>{t.forms.advertenciasServidor}</span>
                 </div>
                 <ul className="list-disc pl-5 space-y-0.5 text-amber-900">
@@ -1672,9 +2002,9 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
             {error && (
               <div
                 role="alert"
-                className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 flex items-start gap-2"
+                className="rounded-xl border border-[#DC4545]/25 bg-[#DC4545]/8 px-3.5 py-2.5 text-xs font-medium text-[#B83232] flex items-start gap-2"
               >
-                <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+                <AlertTriangle className="h-4 w-4 text-[#DC4545] shrink-0 mt-0.5" />
                 <span>{error}</span>
               </div>
             )}
@@ -1683,18 +2013,18 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
             {tplSuccessMsg && (
               <div
                 role="status"
-                className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800 flex items-center gap-2"
+                className="rounded-xl border border-[#009B70]/25 bg-[#E5F5ED]/80 px-3.5 py-2 text-xs font-medium text-[#006B52] flex items-center gap-2"
               >
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                <CheckCircle2 className="h-4 w-4 text-[#009B70] shrink-0" />
                 <span>{tplSuccessMsg}</span>
               </div>
             )}
 
             {/* Inline Save as Template drawer */}
             {saveTplOpen && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-2.5">
+              <div className="rounded-xl border border-[#6462A6]/25 bg-[#EEEDF7]/75 p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-emerald-950">
+                  <span className="text-xs font-semibold text-[#4E4C8A]">
                     {t.forms.guardarComoPlantilla}
                   </span>
                   <button
@@ -1712,16 +2042,16 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                     value={tplNombre}
                     onChange={(e) => setTplNombre(e.target.value)}
                     placeholder={t.forms.nombrePlantillaPlaceholder}
-                    className="sm:col-span-7 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 min-h-[34px] text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    className="sm:col-span-7 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 min-h-[38px] text-xs text-slate-900 focus:border-[#6462A6] focus:outline-none"
                   />
                   <label className="sm:col-span-5 inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={tplFavorita}
                       onChange={(e) => setTplFavorita(e.target.checked)}
-                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                      className="rounded border-slate-300 accent-[#6462A6]"
                     />
-                    <Star className={`h-3.5 w-3.5 ${tplFavorita ? 'text-amber-500 fill-amber-400' : 'text-slate-400'}`} />
+                    <Star className={`h-3.5 w-3.5 ${tplFavorita ? 'text-[#E89B19] fill-[#E89B19]' : 'text-slate-400'}`} />
                     <span>{t.forms.plantillaFavorita}</span>
                   </label>
                 </div>
@@ -1730,7 +2060,7 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                     type="button"
                     disabled={tplSaving}
                     onClick={() => setSaveTplOpen(false)}
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    className="rounded-xl border border-slate-200 bg-white px-3 min-h-[34px] text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     {t.forms.cancelar}
                   </button>
@@ -1772,97 +2102,45 @@ export const MovementFormModal: React.FC<MovementFormModalProps> = ({
                       setSaveTplOpen(false);
                       setTplSuccessMsg(t.forms.plantillaGuardadaOk);
                     }}
-                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    className="rounded-xl bg-[#6462A6] px-3.5 min-h-[34px] text-[11px] font-semibold text-white hover:bg-[#4E4C8A] disabled:opacity-50 cursor-pointer"
                   >
                     {tplSaving ? t.forms.guardandoPlantilla : t.forms.guardarPlantilla}
                   </button>
                 </div>
               </div>
             )}
-          </div>
+      </form>
+    </AdaptiveModal>
 
-          {/* Sticky Footer */}
-          <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={previewLoading || saving || builtLines.length < 2}
-                onClick={async () => {
-                  setError(null);
-                  const err = validateClientSide();
-                  if (err) {
-                    setError(err);
-                    return;
-                  }
-                  const r = await runServerPreview();
-                  if (!r.ok) setError(r.error || t.common.errorTitle);
-                  else setShowAccountingPreview(true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer whitespace-nowrap"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${previewLoading ? 'animate-spin' : ''}`} />
-                <span>{previewLoading ? t.forms.verificando : t.forms.verificarPreview}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={saving || tplSaving || builtLines.length < 2}
-                onClick={() => {
-                  setError(null);
-                  setTplSuccessMsg(null);
-                  const err = validateClientSide();
-                  if (err) {
-                    setError(err);
-                    return;
-                  }
-                  if (!tplNombre.trim()) {
-                    const defaultName =
-                      glosa1.trim() ||
-                      manualRows.find((r) => r.glosa1.trim())?.glosa1.trim() ||
-                      '';
-                    setTplNombre(defaultName);
-                  }
-                  setSaveTplOpen((prev) => !prev);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:border-emerald-500 hover:text-emerald-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
-              >
-                <BookmarkPlus className="h-3.5 w-3.5 text-emerald-600" />
-                <span>{t.forms.guardarComoPlantilla}</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 ml-auto">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={saving}
-                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
-              >
-                {t.forms.cancelar}
-              </button>
-              <button
-                type="submit"
-                disabled={saving || previewLoading}
-                className={`rounded-lg px-4 py-2 min-h-[38px] text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
-                  hasPendingWarnings
-                    ? 'bg-amber-600 hover:bg-amber-700'
-                    : 'bg-emerald-600 hover:bg-emerald-700'
-                }`}
-              >
-                {saving
-                  ? t.forms.guardando
-                  : previewLoading
-                    ? t.forms.verificando
-                    : hasPendingWarnings
-                      ? t.forms.confirmarConAdvertencias
-                      : isEditing
-                        ? t.forms.actualizar
-                        : t.forms.guardar}
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
-    </div>
+    <AdaptiveModal
+      open={confirmDiscardOpen}
+      onClose={() => setConfirmDiscardOpen(false)}
+      title={t.forms.descartarCambiosTitle}
+      maxWidthClass="sm:max-w-sm"
+      footer={
+        <div className="w-full flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setConfirmDiscardOpen(false)}
+            className="flex-1 sm:flex-initial rounded-xl border border-slate-200 bg-white px-3.5 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            {t.forms.seguirEditando}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmDiscardOpen(false);
+              onClose();
+            }}
+            className="flex-1 sm:flex-initial rounded-xl bg-[#DC4545] hover:bg-[#B83232] px-3.5 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-white cursor-pointer"
+          >
+            {t.forms.descartar}
+          </button>
+        </div>
+      }
+    >
+      <p className="text-[13px] text-slate-600 leading-relaxed">{t.forms.descartarCambiosDesc}</p>
+    </AdaptiveModal>
+    </>
   );
 };

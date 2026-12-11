@@ -406,13 +406,23 @@ export const handler = async (event: NetlifyEvent): Promise<NetlifyResponse> => 
     try {
       parsed = JSON.parse(rawText) as Record<string, unknown>;
     } catch {
+      const isHtml = /^\s*</.test(rawText);
+      const isGatewayTimeout = upstreamResponse.status === 504 || upstreamResponse.status === 408;
       return {
-        statusCode: 502,
+        statusCode: isGatewayTimeout ? 504 : 502,
         headers: baseHeaders,
         body: JSON.stringify({
           ok: false,
-          error: 'El backend de Google Apps Script devolvió una respuesta que no es JSON válido.',
-          code: 'INVALID_UPSTREAM_RESPONSE',
+          error: isGatewayTimeout
+            ? 'El backend de Google Apps Script tardó demasiado en responder. Intente nuevamente.'
+            : isHtml
+              ? 'El servidor de Google Apps Script devolvió una página temporal en lugar de datos JSON. Intente nuevamente.'
+              : 'El backend de Google Apps Script devolvió una respuesta que no es JSON válido.',
+          code: isGatewayTimeout
+            ? 'UPSTREAM_TIMEOUT'
+            : isHtml
+              ? 'UPSTREAM_HTML_ERROR'
+              : 'INVALID_UPSTREAM_RESPONSE',
           version: null,
         }),
       };
